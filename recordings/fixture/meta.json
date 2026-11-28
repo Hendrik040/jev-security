@@ -1,0 +1,79 @@
+{
+  "round": "fixture",
+  "scenario_file": "scenarios/siege-v1.jsonl",
+  "scenario_sha256": "21de791f9ee2554a07492b97491fa9d6747ee3fafa14807e783ba7eac8b76722",
+  "questions_sha256": "c0a8bb7a3e48455787d550b708df7fa8c51ddf54c52fb56fdbee2a25f76ee131",
+  "created": "2026-11-27T18:17:52-06:00",
+  "models": [
+    {
+      "name": "fixture-steady",
+      "model_id": "fixture",
+      "file": "fixture-steady.jsonl",
+      "fixture": true,
+      "settings": {},
+      "first_recorded": "2026-11-27T18:17:52-06:00",
+      "last_recorded": "2026-11-27T18:17:52-06:00"
+    },
+    {
+      "name": "fixture-slow",
+      "model_id": "fixture",
+      "file": "fixture-slow.jsonl",
+      "fixture": true,
+      "settings": {},
+      "first_recorded": "2026-11-27T18:17:52-06:00",
+      "last_recorded": "2026-11-27T18:17:52-06:00"
+    },
+    {
+      "name": "fixture-sloppy",
+      "model_id": "fixture",
+      "file": "fixture-sloppy.jsonl",
+      "fixture": true,
+      "settings": {},
+      "first_recorded": "2026-11-27T18:17:52-06:00",
+      "last_recorded": "2026-11-27T18:17:52-06:00"
+    },
+    {
+      "name": "fixture-pricey",
+      "model_id": "fixture",
+      "file": "fixture-pricey.jsonl",
+      "fixture": true,
+      "settings": {},
+      "first_recorded": "2026-11-27T18:17:52-06:00",
+      "last_recorded": "2026-11-27T18:17:52-06:00"
+    }
+  ],
+  "prices": {
+    "fixture-steady": {
+      "input": 0.05,
+      "output": 0.2,
+      "source": null,
+      "date": null,
+      "verified": false,
+      "fixture": true
+    },
+    "fixture-slow": {
+      "input": 1.0,
+      "output": 4.0,
+      "source": null,
+      "date": null,
+      "verified": false,
+      "fixture": true
+    },
+    "fixture-sloppy": {
+      "input": 0.05,
+      "output": 0.2,
+      "source": null,
+      "date": null,
+      "verified": false,
+      "fixture": true
+    },
+    "fixture-pricey": {
+      "input": 3.0,
+      "output": 12.0,
+      "source": null,
+      "date": null,
+      "verified": false,
+      "fixture": true
+    }
+  }
+}
