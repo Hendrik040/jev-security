@@ -14,7 +14,9 @@
 //               is one answer: the Answer fields plus scenario_sha256, the
 //               hash of the scenario file that answer was recorded from.
 //   lookouts    one entry per castle on the board, in meta.json's order:
-//               {name, modelId, file, fixture, badge}
+//               {name, modelId, file, fixture, badge, unpricedLooks}
+//               unpricedLooks: answered looks with no recorded cost, which
+//               the rules can only charge nothing for.
 //   missing     lookouts meta.json lists whose recording file is not there:
 //               {name, file}. They get no castle; the page should say so.
 //
@@ -71,11 +73,19 @@ export async function sha256Hex(text) {
 // plainly says it is not a fixture.
 export function badgeFor(meta, lookout) {
   if (lookout?.fixture !== false) return FIXTURE_BADGE;
-  const created = typeof meta?.created === "string" ? meta.created.trim() : "";
+  // The day this lookout was last asked, when the recorder wrote it down;
+  // otherwise the day the round was created.
+  const own = typeof lookout?.last_recorded === "string" ? lookout.last_recorded.trim() : "";
+  const created = own !== "" ? own : typeof meta?.created === "string" ? meta.created.trim() : "";
   if (created === "") return "recorded, date unknown";
   const day = /^\d{4}-\d{2}-\d{2}/.exec(created);
   return `recorded ${day ? day[0] : created}`;
 }
+
+// An answered look whose cost the recording does not know. The rules can only
+// charge it nothing, so the board has to say how many there are.
+const isUnpriced = (answer) =>
+  answer?.ok === true && !(typeof answer.cost_usd === "number" && Number.isFinite(answer.cost_usd));
 
 const baseName = (path) => String(path).split(/[\\/]/).pop();
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -231,6 +241,7 @@ async function inspect(meta, scenarioText, recordings) {
       file,
       fixture: model.fixture,
       badge: badgeFor(meta, model),
+      unpricedLooks: answers.filter(isUnpriced).length,
     });
   }
 

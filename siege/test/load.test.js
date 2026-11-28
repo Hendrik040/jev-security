@@ -624,3 +624,35 @@ test("loadRound never asks for a path outside recordings/ and scenarios/", async
     assert.doesNotMatch(url, /\.env|\.\./);
   }
 });
+
+// ---- looks without a price, and the date a lookout was recorded ----
+
+test("answered looks without a recorded cost are counted per lookout, so the board can say so", async () => {
+  const events = scenarioEvents(10);
+  const scenarioText = jsonl(events);
+  const priced = answersFor(events, "model-a").map((answer) => ({ ...answer, cost_usd: 0.0001 }));
+  const unpriced = answersFor(events, "model-b").map((answer, i) => ({ ...answer, cost_usd: i < 3 ? null : 0.0001 }));
+  const meta = metaFor(scenarioText, [liveLookout("a", "model-a"), liveLookout("b", "model-b")]);
+  const loaded = await buildRound(meta, scenarioText, { "a.jsonl": jsonl(priced), "b.jsonl": jsonl(unpriced) });
+  assert.equal(loaded.lookouts[0].unpricedLooks, 0);
+  assert.equal(loaded.lookouts[1].unpricedLooks, 3);
+});
+
+test("a failed call without a cost is not an unpriced look", async () => {
+  const events = scenarioEvents(5);
+  const scenarioText = jsonl(events);
+  const answers = answersFor(events, "model-a").map((answer, i) =>
+    i === 0 ? { ...answer, ok: false, error: "timeout", cost_usd: null } : { ...answer, cost_usd: 0.0001 },
+  );
+  const meta = metaFor(scenarioText, [liveLookout("a", "model-a")]);
+  const loaded = await buildRound(meta, scenarioText, { "a.jsonl": jsonl(answers) });
+  assert.equal(loaded.lookouts[0].unpricedLooks, 0);
+});
+
+test("the badge of a recorded lookout shows the day it was last recorded, not the day the round was created", () => {
+  const meta = { created: "2026-11-27T17:05:00Z" };
+  const lookout = { fixture: false, first_recorded: "2026-11-28T09:00:00-06:00", last_recorded: "2026-11-29T10:00:00-06:00" };
+  assert.equal(badgeFor(meta, lookout), "recorded 2026-11-29");
+  assert.equal(badgeFor(meta, { fixture: false }), "recorded 2026-11-27");
+  assert.equal(badgeFor(meta, { ...lookout, fixture: true }), "fixture, not a model");
+});
