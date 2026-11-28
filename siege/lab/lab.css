@@ -1,0 +1,129 @@
+/* The figure lab. Black, white and one pink, the kit's three typefaces.
+   Self-contained on purpose: it does not load siege/style.css, so the lab
+   keeps its look while the kit's stylesheet is being worked on. */
+:root {
+  --pink: #F386A1;
+  --ink: #000000;
+  --paper: #FEFEFE;
+  --mute: #9a9a9a;
+  --rule: #3a3a3a;
+  --font-head: 'Inter Tight', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'Fragment Mono', ui-monospace, Menlo, monospace;
+  --font-pixel: 'VT323', ui-monospace, Menlo, monospace;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 1872 px of panels and 16 px either side: a window 1920 px wide shows a
+   direction edge to edge with nothing scaled. Narrower windows scroll. */
+.lab { width: 1904px; padding: 14px 16px 40px; margin: 0 auto; }
+
+h1, h2 { font-family: var(--font-head); font-weight: 500; margin: 0; }
+h1 { font-size: 20px; line-height: 24px; }
+h2 { font-size: 20px; line-height: 24px; white-space: nowrap; }
+
+.chip {
+  display: inline-block;
+  font-family: var(--font-pixel);
+  font-size: 20px;
+  line-height: 1;
+  background: var(--paper);
+  color: var(--ink);
+  padding: 2px 8px 3px;
+  white-space: nowrap;
+}
+.chip.p { background: var(--pink); }
+.chip.o { background: transparent; color: var(--paper); box-shadow: inset 0 0 0 1px var(--paper); }
+
+/* ---- page head: title and the view switches on one line ---- */
+.lab-head { display: flex; align-items: center; gap: 12px; height: 26px; }
+.lab-head nav { display: flex; align-items: center; gap: 18px; margin-left: auto; color: var(--mute); white-space: nowrap; }
+.lab-head nav span { display: flex; gap: 8px; }
+.lab-head nav a { color: var(--mute); text-decoration: none; }
+.lab-head nav a:hover { color: var(--paper); }
+.lab-head nav a.on { color: var(--paper); box-shadow: 0 1px 0 var(--paper); }
+.lab-foot { color: var(--mute); margin: 26px 0 0; max-width: 1100px; }
+.lab-foot:empty { display: none; }
+
+/* ---- one direction ---- */
+.dir { margin-top: 18px; }
+.dir + .dir { margin-top: 44px; }
+.dir-head { display: flex; align-items: center; gap: 12px; height: 26px; margin-bottom: 10px; }
+.dir-head .pitch { color: var(--mute); margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
+.dir-head .px { color: var(--mute); margin-left: auto; white-space: nowrap; }
+.dir-notes { color: var(--pink); margin: -4px 0 10px; padding: 0; list-style: none; }
+.dir-notes:empty { display: none; }
+
+.dir.missing { margin-top: 44px; }
+.dir.missing .dir-head { margin-bottom: 0; }
+.dir.missing h2 { color: var(--mute); }
+
+/* Five panels, the same boxes in every direction. All sizes are multiples of
+   6 screen pixels so they divide into whole stage pixels at x2 and at x3. */
+.dir-grid {
+  display: grid;
+  grid-template-columns: 1248px 612px;
+  grid-template-rows: 216px 216px 216px 216px;
+  gap: 12px;
+  width: 1872px;
+}
+.panel { position: relative; margin: 0; overflow: hidden; outline: 1px solid var(--rule); background: var(--ink); }
+.panel[data-panel="lineup"] { grid-area: 1 / 1 / 2 / 3; }
+.panel[data-panel="called"] { grid-area: 2 / 1 / 3 / 2; }
+.panel[data-panel="pairs"]  { grid-area: 3 / 1 / 4 / 2; }
+.panel[data-panel="castle"] { grid-area: 2 / 2 / 4 / 3; }
+.panel[data-panel="road"]   { grid-area: 4 / 1 / 5 / 3; }
+
+canvas.stage { display: block; image-rendering: pixelated; background: var(--ink); }
+
+.panel figcaption {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 5px 8px 4px;
+  background: var(--ink);
+  color: var(--mute);
+  font-size: 11px;
+  line-height: 14px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.panel figcaption b { color: var(--paper); font-weight: 400; text-transform: uppercase; margin-right: 8px; }
+
+/* ---- label chips: HTML laid over the canvas, centred on a figure ---- */
+.tag {
+  position: absolute;
+  transform: translateX(-50%);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-pixel);
+  line-height: 1;
+  text-align: center;
+  white-space: nowrap;
+  padding: 2px 6px 3px;
+}
+.tag b { display: block; font-weight: 400; font-size: 20px; }
+.tag i { display: block; font-style: normal; font-size: 16px; margin-top: 1px; }
+.tag.o { background: var(--ink); color: var(--paper); box-shadow: inset 0 0 0 1px var(--paper); }
+.tag.rail { background: var(--pink); padding: 1px 6px 2px; }
+.tag.rail b, .tag.rail i { display: inline; }
+.tag.rail i { margin-left: 8px; }
+
+/* ---- ?panel=<name>: one panel of every direction, stacked ---- */
+body[data-one-panel] .dir-grid { display: block; }
+body[data-one-panel] .panel { display: none; }
+body[data-one-panel="lineup"] .panel[data-panel="lineup"],
+body[data-one-panel="called"] .panel[data-panel="called"],
+body[data-one-panel="pairs"] .panel[data-panel="pairs"],
+body[data-one-panel="castle"] .panel[data-panel="castle"],
+body[data-one-panel="road"] .panel[data-panel="road"] { display: block; }
+body[data-one-panel] .dir + .dir { margin-top: 22px; }

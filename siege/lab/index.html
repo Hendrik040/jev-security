@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Siege figure lab</title>
+<link rel="icon" href="data:,">
+<!-- the kit's fonts, loaded the way siege/gallery.html loads them -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=VT323&family=Fragment+Mono&family=Inter+Tight:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="lab.css">
+</head>
+<body>
+<!--
+  The figure lab: every drawing direction for the siege figures, shown through
+  the same five panels at the same size on screen.
+
+    /siege/lab/                      every direction (kit, a, b, c)
+    /siege/lab/?only=a               one direction (?only=kit,a shows two)
+    /siege/lab/?panel=lineup         one panel of every direction, stacked
+                                     (lineup, called, pairs, castle, road)
+    /siege/lab/?t=3                  render the moment t = 3 s once and stop
+    /siege/lab/?move=1               let the three still panels move as well
+    /siege/lab/?blind=2              no labels, line-up shuffled
+    /siege/lab/?blind=2&reveal=1     the same, plus a hidden #answer-<key>
+
+  Made for a browser window 1920 px wide at 100 % zoom: one stage pixel is 2
+  or 3 whole screen pixels, as on the projector.
+-->
+<div class="lab">
+  <header class="lab-head">
+    <span class="chip p">the siege / figure lab</span>
+    <h1>Which one is which</h1>
+    <nav id="switches" aria-label="views"></nav>
+  </header>
+  <main id="directions"></main>
+  <p class="lab-foot" id="foot"></p>
+</div>
+<script type="module" src="lab.js"></script>
+</body>
+</html>
