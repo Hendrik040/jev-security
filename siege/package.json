@@ -1,0 +1,10 @@
+{
+  "name": "siege",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The Siege: replays recorded lookout answers as a deterministic castle defence.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}
