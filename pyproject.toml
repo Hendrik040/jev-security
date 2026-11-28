@@ -1,0 +1,24 @@
+[project]
+name = "jev-sec-monitor"
+version = "0.1.0"
+description = "The Siege: four castles, four lookout models, one recorded attack scenario."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=2.14.0",
+    "google-genai>=3.6.1",
+    "httpx2>=2.16.2",
+    "openai>=3.60.0",
+    "typesafe-sdk>=0.7.6",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+# Not an installable package: `recorder/` is imported straight from the repo root.
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
