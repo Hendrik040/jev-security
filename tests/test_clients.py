@@ -798,6 +798,33 @@ def test_a_missing_key_is_named_before_anything_is_sent(monkeypatch, name, varia
         make_client(name)
 
 
+def test_a_missing_google_key_is_named_by_both_names_it_can_have():
+    with pytest.raises(ConfigError) as raised:
+        make_client("gemini-flash")
+    assert "GOOGLE_API_KEY" in str(raised.value) and "GEMINI_API_KEY" in str(raised.value)
+    assert ".env.example" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "environment, used",
+    [
+        ({"GOOGLE_API_KEY": "google-name"}, "google-name"),
+        ({"GEMINI_API_KEY": "gemini-name"}, "gemini-name"),
+        ({"GOOGLE_API_KEY": "google-name", "GEMINI_API_KEY": "gemini-name"}, "gemini-name"),  # as load_env: GEMINI_API_KEY wins
+        ({"GOOGLE_API_KEY": "google-name", "GEMINI_API_KEY": "  "}, "google-name"),
+    ],
+)
+def test_the_google_key_is_taken_under_either_name(monkeypatch, environment, used):
+    from recorder.clients import gemini
+
+    built = []
+    monkeypatch.setattr(gemini, "GeminiClient", lambda key, model_id: built.append((key, model_id)))
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    make_client("gemini-flash")
+    assert built == [(used, "gemini-3.6-flash")]
+
+
 # --- the four fixture lookouts --------------------------------------------------
 
 PROFILES = {  # name: (latency s, price factor, share right)
@@ -826,7 +853,7 @@ def test_fakes_need_no_key_and_are_marked_as_fixtures():
         client = make_client(f"fake:{profile}")
         assert isinstance(client, FakeClient)
         assert client.name == f"fixture-{profile}" and client.fixture is True
-        assert client.model_id == "fixture"
+        assert client.model_id == f"fake:{profile}"  # one id each, so the page can tell their files apart
         assert client.price == PRICES[client.name] and client.price["fixture"] is True
         for real in ("jev", "gemini", "flash", "opus", "claude", "terra", "gpt", "openai"):
             assert real not in client.name and real not in client.model_id

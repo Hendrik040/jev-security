@@ -17,6 +17,8 @@ A round is a folder:
 
     <out>/meta.json       {round, scenario_file, scenario_sha256, questions_sha256, created, models, prices}
                           models: [{name, model_id, file, fixture, settings, first_recorded, last_recorded}]
+    <out>/questions.json  {questions_sha256, jev_model, questions, kind_options, severity_levels,
+                          state_constants: {shop, facts_guide}, llm_system}
     <out>/<lookout>.jsonl one line per event: the lookout's Answer, with `model`
                           set to the provider's model id, plus `scenario_sha256`
 
@@ -41,6 +43,14 @@ days it was recorded. A folder whose questions or settings differ from today's
 is refused, as a folder from another scenario is, so that within a round only
 the model differs.
 
+`questions.json` holds that wording in a form the page can show: the four
+questions, the option name each castle id stands for, the severity levels, the
+two constant blocks of the state and the system text of the language models. It
+is written once, before the first request, and has no date in it. A later run
+leaves it alone. If it is there and is not, byte for byte, what
+`questions_json()` writes today, the folder is refused like one with other
+questions.
+
 Keys come from the environment. For a live lookout the env file (default
 `.env`) is read into the environment first; its values are never printed.
 """
@@ -56,6 +66,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
+from recorder import questions as wording
 from recorder.clients import FAKE_NAMES, GEMINI_DEFAULT_MODEL, ConfigError, make_client
 from recorder.clients.base import ANSWER_KEYS, Client
 from recorder.prices import cost_usd
@@ -136,6 +147,47 @@ def questions_sha256(events: list[Event]) -> str:
         prompt = llm_prompt(event)
         sent.append({"jev": jev_request(event), "llm": [prompt.system, prompt.user, prompt.schema]})
     return hashlib.sha256(json.dumps(sent).encode("utf-8")).hexdigest()
+
+
+def questions_json(asked: str) -> str:
+    """The text of questions.json: the wording behind the hash `asked`, for the page to show.
+
+    The same wording always gives the same text: indent 2, the keys in this order, one newline
+    at the end, no date and no lookout in it."""
+    doc = {
+        "questions_sha256": asked,
+        "jev_model": wording.JEV_MODEL,
+        "questions": wording.QUESTIONS,
+        "kind_options": wording.KIND_OPTIONS,
+        "severity_levels": wording.SEVERITY_LEVELS,
+        "state_constants": {"shop": wording.SHOP, "facts_guide": wording.FACTS_GUIDE},
+        "llm_system": wording.LLM_SYSTEM,
+    }
+    return json.dumps(doc, indent=2) + "\n"
+
+
+def _check_questions_file(out: Path, asked: str) -> None:
+    """Refuse a folder whose questions.json is not what would be written today. A missing one is fine."""
+    path = out / "questions.json"
+    if not path.exists():
+        return
+    try:
+        theirs = path.read_bytes()
+    except OSError:
+        raise Refused(f"{path} cannot be read. Choose another --out folder.") from None
+    if theirs != questions_json(asked).encode("utf-8"):
+        raise Refused(
+            f"{path} is not what recorder/questions.py would write today, so it no longer says what the lookouts "
+            "of this round were asked. If the file was changed by hand, delete it: the next run writes it again. "
+            "If recorder/questions.py changed, choose another --out folder."
+        )
+
+
+def _write_questions_file(out: Path, asked: str) -> None:
+    """Write questions.json unless the round has it; `_check_questions_file` has already passed what is there."""
+    path = out / "questions.json"
+    if not path.exists():
+        path.write_text(questions_json(asked), encoding="utf-8", newline="\n")
 
 
 @dataclass
@@ -573,6 +625,7 @@ def _run(args, stdin) -> int:
     lookouts = _lookouts(clients, events, sha, out, args.limit)
     if out:
         _check_asked_alike(out, old_meta, lookouts, asked)
+        _check_questions_file(out, asked)
     say(describe(scenario_file, sha, events, lookouts, out))
     if args.command == "plan":
         return 0
@@ -609,6 +662,7 @@ def _run(args, stdin) -> int:
     out.mkdir(parents=True, exist_ok=True)
     now = _now()
     _write_meta(out, old_meta, scenario_file, sha, asked, lookouts, now)
+    _write_questions_file(out, asked)
     finished = True
     try:
         for lookout in lookouts:

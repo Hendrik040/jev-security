@@ -6,7 +6,7 @@
 Keys and model ids are read from the environment here and nowhere else:
 
     jev            TYPESAFE_API_KEY
-    gemini-flash   GEMINI_API_KEY, SIEGE_GEMINI_MODEL (default gemini-3.6-flash)
+    gemini-flash   GEMINI_API_KEY or GOOGLE_API_KEY, SIEGE_GEMINI_MODEL (default gemini-3.6-flash)
     opus-5.5       ANTHROPIC_API_KEY
     terra-medium   OPENAI_API_KEY, SIEGE_TERRA_MODEL (no default)
 
@@ -35,9 +35,15 @@ def _env(name: str) -> str:
     return os.environ.get(name, "").strip()
 
 
-def _key(name: str, lookout: str) -> str:
-    key = _env(name)
+def _key(name: str, lookout: str, also: str | None = None) -> str:
+    """The key in `name`, else the one in `also` (a second name the same key goes by)."""
+    key = _env(name) or (_env(also) if also else "")
     if not key:
+        if also:
+            raise ConfigError(
+                f"Neither {also} nor {name} is set. The lookout {lookout!r} needs one of them "
+                "in the environment (see .env.example)."
+            )
         raise ConfigError(f"{name} is not set. The lookout {lookout!r} needs it in the environment (see .env.example).")
     return key
 
@@ -53,7 +59,8 @@ def make_client(name: str) -> Client:
     if name == "gemini-flash":
         from recorder.clients.gemini import GeminiClient
 
-        return GeminiClient(_key("GEMINI_API_KEY", name), _env("SIEGE_GEMINI_MODEL") or GEMINI_DEFAULT_MODEL)
+        # .env.example calls the key GOOGLE_API_KEY; GEMINI_API_KEY is Google's other name for it and wins.
+        return GeminiClient(_key("GEMINI_API_KEY", name, also="GOOGLE_API_KEY"), _env("SIEGE_GEMINI_MODEL") or GEMINI_DEFAULT_MODEL)
     if name == "opus-5.5":
         from recorder.clients.anthropic_client import OpusClient
 

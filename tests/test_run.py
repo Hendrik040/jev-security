@@ -24,6 +24,7 @@ import pytest
 from recorder import questions, run
 from recorder.clients import FAKE_NAMES, make_client
 from recorder.clients.base import ANSWER_KEYS, Answer
+from recorder.kinds import KINDS
 from recorder.prices import cost_usd, price_for
 from recorder.run import load_env, main
 from recorder.scenario import load_scenario, save_scenario
@@ -34,6 +35,8 @@ IDS = [event.id for event in EVENTS]
 SHA = hashlib.sha256(Path(SCENARIO).read_bytes()).hexdigest()
 FAKES = ",".join(FAKE_NAMES)
 FIXTURE_NAMES = ["fixture-steady", "fixture-slow", "fixture-sloppy", "fixture-pricey"]
+FIXTURE_MODEL_IDS = {name: name.replace("fixture-", "fake:") for name in FIXTURE_NAMES}
+ROUND_FILES = ["meta.json", "questions.json"]
 KEY = "sk-test-not-a-real-key-0123456789abcdef"
 ENV_NAMES = (
     "TYPESAFE_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY",
@@ -171,7 +174,7 @@ def test_the_plan_is_printed_before_the_question(tmp_path, capsys):
 def test_a_fixture_round_can_be_confirmed_with_a_flag(tmp_path):
     out = tmp_path / "round"
     assert record("run", "--models", FAKES, "--out", out, "--yes") == 0
-    assert files_in(out) == sorted([f"{name}.jsonl" for name in FIXTURE_NAMES] + ["meta.json"])
+    assert files_in(out) == sorted([f"{name}.jsonl" for name in FIXTURE_NAMES] + ROUND_FILES)
 
 
 @pytest.mark.parametrize("models", ["jev", "fake:steady,jev", "jev,fake:steady"])
@@ -258,9 +261,159 @@ def test_meta_names_the_scenario_its_hash_the_lookouts_and_their_prices(full):
         ["name", "model_id", "file", "fixture", "settings", "first_recorded", "last_recorded"]
     ] * 4
     assert [{key: model[key] for key in ("name", "model_id", "file", "fixture")} for model in meta["models"]] == [
-        {"name": name, "model_id": "fixture", "file": f"{name}.jsonl", "fixture": True} for name in FIXTURE_NAMES
+        {"name": name, "model_id": FIXTURE_MODEL_IDS[name], "file": f"{name}.jsonl", "fixture": True} for name in FIXTURE_NAMES
     ]
     assert meta["prices"] == {name: price_for(name) for name in FIXTURE_NAMES}
+
+
+def test_each_fixture_lookout_has_its_own_model_id_so_swapped_files_are_noticed(full):
+    # With one shared id the page could not tell fixture-steady.jsonl from fixture-slow.jsonl.
+    assert FIXTURE_MODEL_IDS == {
+        "fixture-steady": "fake:steady", "fixture-slow": "fake:slow", "fixture-sloppy": "fake:sloppy", "fixture-pricey": "fake:pricey",
+    }  # fmt: skip
+    for name, model_id in FIXTURE_MODEL_IDS.items():
+        assert {row["model"] for row in rows_of(full / f"{name}.jsonl")} == {model_id}
+
+
+# --- questions.json: the wording, for the page's report ------------------------------
+
+
+def test_a_run_writes_the_wording_the_lookouts_were_asked_into_questions_json(full):
+    text = (full / "questions.json").read_text(encoding="utf-8")
+    doc = json.loads(text)
+    assert list(doc) == [
+        "questions_sha256", "jev_model", "questions", "kind_options", "severity_levels", "state_constants", "llm_system",
+    ]  # fmt: skip
+    assert doc["questions_sha256"] == json.loads((full / "meta.json").read_text())["questions_sha256"] == run.questions_sha256(EVENTS)
+    assert doc["jev_model"] == questions.JEV_MODEL == "jev-1.14.0"
+
+    assert doc["questions"] == questions.QUESTIONS
+    assert list(doc["questions"]) == ["any_attack", "hostile", "kind", "severity"]
+    assert [list(question) for question in doc["questions"].values()] == [["type", "instructions", "criteria"]] * 4
+    assert [question["type"] for question in doc["questions"].values()] == ["noul", "noul", "choice", "score"]
+    assert list(doc["questions"]["kind"]["criteria"]) == list(questions.OPTION_KINDS)  # in the order the models saw
+
+    assert doc["kind_options"] == questions.KIND_OPTIONS and list(doc["kind_options"]) == list(KINDS)
+    assert doc["severity_levels"] == questions.SEVERITY_LEVELS and len(doc["severity_levels"]) == 5
+    assert list(doc["state_constants"]) == ["shop", "facts_guide"]
+    assert doc["state_constants"] == {"shop": questions.SHOP, "facts_guide": questions.FACTS_GUIDE}
+    assert list(doc["state_constants"]["facts_guide"]) == list(questions.FACTS_GUIDE)
+    assert doc["llm_system"] == questions.LLM_SYSTEM
+
+
+def test_questions_json_is_written_the_same_way_every_time(full, tmp_path):
+    data = (full / "questions.json").read_bytes()
+    assert data == (json.dumps(json.loads(data), indent=2) + "\n").encode("ascii")  # indent 2, key order kept, one newline
+    assert data == run.questions_json(run.questions_sha256(EVENTS)).encode("ascii")
+    # It holds no date, no lookout and no folder name: another round with the same questions gets the same bytes.
+    other = tmp_path / "elsewhere"
+    assert record("run", "--models", "fake:sloppy", "--out", other, "--yes", "--limit", 1) == 0
+    assert (other / "questions.json").read_bytes() == data
+
+
+def test_questions_json_is_written_before_the_first_request(tmp_path, monkeypatch):
+    out = tmp_path / "round"
+    seen = []
+    real = run.make_client
+
+    def watching(name):
+        client = real(name)
+        ask = client.ask
+        client.ask = lambda event: (seen.append(files_in(out)), ask(event))[1]
+        return client
+
+    monkeypatch.setattr(run, "make_client", watching)
+    assert record("run", "--models", "fake:steady", "--out", out, "--yes", "--limit", 1) == 0
+    assert seen == [ROUND_FILES]
+
+
+def test_a_resumed_run_leaves_questions_json_alone_and_writes_it_only_when_it_is_missing(tmp_path, asked):
+    out = tmp_path / "round"
+    assert record("run", "--models", "fake:steady", "--out", out, "--yes", "--limit", 5) == 0
+    path = out / "questions.json"
+    written = path.read_bytes()
+    os.utime(path, ns=(1_000_000_000, 1_000_000_000))  # as if written long ago
+
+    assert record("run", "--models", "fake:steady", "--out", out, "--yes", "--limit", 5) == 0
+    assert path.read_bytes() == written and path.stat().st_mtime_ns == 1_000_000_000  # not written again
+
+    path.unlink()  # a round recorded before the recorder wrote this file
+    asked.clear()
+    assert record("run", "--models", "fake:steady", "--out", out, "--yes", "--limit", 5) == 0
+    assert path.read_bytes() == written
+    assert asked == [("fixture-steady", event_id) for event_id in IDS[10:15]]
+
+
+def test_a_finished_round_without_questions_json_gets_it_without_asking_anybody(tmp_path, asked):
+    out = tmp_path / "round"
+    assert record("run", "--models", "fake:steady", "--out", out, "--yes") == 0
+    written = (out / "questions.json").read_bytes()
+    (out / "questions.json").unlink()
+    asked.clear()
+    assert record("run", "--models", "fake:steady", "--out", out, typed="") == 0
+    assert asked == [] and (out / "questions.json").read_bytes() == written
+
+
+def test_plan_checks_questions_json_but_never_writes_it(tmp_path, lookouts, capsys):
+    stub = lookouts(StubLookout())
+    out = tmp_path / "round"
+    assert record("run", "--models", "jev", "--out", out, "--limit", 5, typed="yes\n") == 0
+    (out / "questions.json").unlink()
+    assert record("plan", "--models", "jev", "--out", out) == 0
+    assert files_in(out) == ["jev.jsonl", "meta.json"] and stub.asked == IDS[:5]
+
+
+def edited_by_hand(data: bytes) -> bytes:
+    assert b"acting against the shop" in data
+    return data.replace(b"acting against the shop", b"acting against the bank")
+
+
+def same_content_other_layout(data: bytes) -> bytes:
+    return json.dumps(json.loads(data)).encode("ascii")
+
+
+@pytest.mark.parametrize("command", ["run", "plan"])
+@pytest.mark.parametrize("change", [edited_by_hand, same_content_other_layout, lambda data: b"not json\n", lambda data: b""])
+def test_a_questions_json_that_differs_from_what_would_be_written_is_refused(tmp_path, lookouts, capsys, command, change):
+    jev, opus = lookouts(StubLookout(), StubLookout("opus-5.5", "claude-opus-5-5"))
+    out = tmp_path / "round"
+    assert record("run", "--models", "jev", "--out", out, "--limit", 5, typed="yes\n") == 0
+    path = out / "questions.json"
+    changed = change(path.read_bytes())
+    path.write_bytes(changed)
+    before = {name: (out / name).read_bytes() for name in files_in(out)}
+    jev.asked.clear()
+    capsys.readouterr()
+
+    for models in ("opus-5.5", "jev"):  # neither a new lookout nor the old one goes on
+        assert record(command, "--models", models, "--out", out, typed="yes\n") == 2
+        output = capsys.readouterr()
+        assert "questions.json" in output.err and "--out" in output.err
+        assert "Type yes" not in output.out  # refused before the question, so before anything is sent
+    assert jev.asked == opus.asked == []
+    assert {name: (out / name).read_bytes() for name in files_in(out)} == before == {**before, "questions.json": changed}
+
+
+def test_a_stray_questions_json_in_an_empty_folder_is_refused_too(tmp_path, asked, capsys):
+    out = tmp_path / "round"
+    out.mkdir()
+    (out / "questions.json").write_text("{}\n")
+    assert record("run", "--models", "fake:steady", "--out", out, "--yes") == 2
+    assert asked == [] and files_in(out) == ["questions.json"]
+    assert "questions.json" in capsys.readouterr().err
+
+
+def test_questions_json_catches_a_change_the_questions_hash_does_not_see(tmp_path, asked, monkeypatch, capsys):
+    # Which castle an option stands for is not sent to a model, so it is not in questions_sha256.
+    out = tmp_path / "round"
+    assert record("run", "--models", "fake:steady", "--out", out, "--yes", "--limit", 5) == 0
+    hashed = run.questions_sha256(EVENTS)
+    monkeypatch.setitem(questions.KIND_OPTIONS, "scouts", "distributed_flood")
+    monkeypatch.setitem(questions.KIND_OPTIONS, "swarm", "reconnaissance_probe")
+    assert run.questions_sha256(EVENTS) == hashed
+    asked.clear()
+    assert record("run", "--models", "fake:steady", "--out", out, "--yes") == 2
+    assert asked == [] and "questions.json" in capsys.readouterr().err
 
 
 def test_a_round_below_recordings_is_named_by_its_path_from_there(tmp_path, lookouts, clock):
@@ -431,6 +584,7 @@ def test_a_round_is_not_continued_after_the_questions_changed(tmp_path, lookouts
     out = tmp_path / "round"
     assert record("run", "--models", "jev", "--out", out, "--limit", 5, typed="yes\n") == 0
     before = (out / "meta.json").read_bytes(), (out / "jev.jsonl").read_bytes()
+    wording = (out / "questions.json").read_bytes()
     jev.asked.clear()
     capsys.readouterr()
 
@@ -439,9 +593,10 @@ def test_a_round_is_not_continued_after_the_questions_changed(tmp_path, lookouts
         assert record(command, "--models", models, "--out", out, typed="yes\n") == 2
         error = capsys.readouterr().err
         assert "meta.json" in error and "questions" in error and "--out" in error
+    assert (out / "questions.json").read_bytes() == wording  # still the wording the answers were given to
     assert jev.asked == opus.asked == []
     assert ((out / "meta.json").read_bytes(), (out / "jev.jsonl").read_bytes()) == before
-    assert files_in(out) == ["jev.jsonl", "meta.json"]
+    assert files_in(out) == ["jev.jsonl", "meta.json", "questions.json"]
 
 
 def test_a_round_whose_meta_does_not_pin_the_questions_is_not_continued(tmp_path, lookouts, capsys):
@@ -463,7 +618,7 @@ def test_answers_without_a_meta_json_are_not_continued(tmp_path, asked, capsys):
     (out / "meta.json").unlink()
     asked.clear()
     assert record("run", "--models", "fake:steady", "--out", out, "--yes") == 2
-    assert asked == [] and files_in(out) == ["fixture-steady.jsonl"]
+    assert asked == [] and files_in(out) == ["fixture-steady.jsonl", "questions.json"]
     error = capsys.readouterr().err
     assert "meta.json" in error and "fixture-steady.jsonl" in error
 
@@ -931,9 +1086,9 @@ def test_python_m_recorder_runs_the_command():
 
 def test_the_committed_fixture_round_is_what_the_command_writes(full):
     committed = Path("recordings/fixture")
-    assert files_in(committed) == files_in(full)
-    for name in FIXTURE_NAMES:
-        assert (committed / f"{name}.jsonl").read_bytes() == (full / f"{name}.jsonl").read_bytes()
+    assert files_in(committed) == files_in(full) == sorted([f"{name}.jsonl" for name in FIXTURE_NAMES] + ROUND_FILES)
+    for name in [f"{name}.jsonl" for name in FIXTURE_NAMES] + ["questions.json"]:
+        assert (committed / name).read_bytes() == (full / name).read_bytes(), name
     ours, fresh = (json.loads((folder / "meta.json").read_text()) for folder in (committed, full))
 
     def undated(meta: dict) -> dict:
@@ -943,3 +1098,6 @@ def test_the_committed_fixture_round_is_what_the_command_writes(full):
     assert undated(ours) == undated(fresh)
     assert all(model["fixture"] is True for model in ours["models"])
     assert all(model["first_recorded"] and model["last_recorded"] for model in ours["models"])
+    assert {model["name"]: model["model_id"] for model in ours["models"]} == FIXTURE_MODEL_IDS
+    for model in ours["models"]:  # each committed file names its own lookout's model on every line
+        assert {row["model"] for row in rows_of(committed / model["file"])} == {model["model_id"]}

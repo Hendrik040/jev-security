@@ -59,13 +59,15 @@ assert tuple(_HARM) == tuple(_MIXED_UP) == KINDS
 
 
 class FakeClient:
-    model_id = "fixture"
     fixture = True
     settings: dict = {}  # a fake calls nobody
 
     def __init__(self, profile: str):
         self.profile = PROFILES[profile]
         self.name = f"fixture-{profile}"
+        # One id per fake, the name it is asked for by. Every line of its recording carries it, so the
+        # page notices when two fixture files are swapped. The price is looked up by `name`.
+        self.model_id = f"fake:{profile}"
         self.price = price_for(self.name)
 
     def __repr__(self) -> str:

@@ -3,43 +3,43 @@
   "scenario_file": "scenarios/siege-v1.jsonl",
   "scenario_sha256": "21de791f9ee2554a07492b97491fa9d6747ee3fafa14807e783ba7eac8b76722",
   "questions_sha256": "c0a8bb7a3e48455787d550b708df7fa8c51ddf54c52fb56fdbee2a25f76ee131",
-  "created": "2026-11-27T18:17:52-06:00",
+  "created": "2026-11-27T18:49:46-06:00",
   "models": [
     {
       "name": "fixture-steady",
-      "model_id": "fixture",
+      "model_id": "fake:steady",
       "file": "fixture-steady.jsonl",
       "fixture": true,
       "settings": {},
-      "first_recorded": "2026-11-27T18:17:52-06:00",
-      "last_recorded": "2026-11-27T18:17:52-06:00"
+      "first_recorded": "2026-11-27T18:49:46-06:00",
+      "last_recorded": "2026-11-27T18:49:46-06:00"
     },
     {
       "name": "fixture-slow",
-      "model_id": "fixture",
+      "model_id": "fake:slow",
       "file": "fixture-slow.jsonl",
       "fixture": true,
       "settings": {},
-      "first_recorded": "2026-11-27T18:17:52-06:00",
-      "last_recorded": "2026-11-27T18:17:52-06:00"
+      "first_recorded": "2026-11-27T18:49:46-06:00",
+      "last_recorded": "2026-11-27T18:49:46-06:00"
     },
     {
       "name": "fixture-sloppy",
-      "model_id": "fixture",
+      "model_id": "fake:sloppy",
       "file": "fixture-sloppy.jsonl",
       "fixture": true,
       "settings": {},
-      "first_recorded": "2026-11-27T18:17:52-06:00",
-      "last_recorded": "2026-11-27T18:17:52-06:00"
+      "first_recorded": "2026-11-27T18:49:46-06:00",
+      "last_recorded": "2026-11-27T18:49:46-06:00"
     },
     {
       "name": "fixture-pricey",
-      "model_id": "fixture",
+      "model_id": "fake:pricey",
       "file": "fixture-pricey.jsonl",
       "fixture": true,
       "settings": {},
-      "first_recorded": "2026-11-27T18:17:52-06:00",
-      "last_recorded": "2026-11-27T18:17:52-06:00"
+      "first_recorded": "2026-11-27T18:49:46-06:00",
+      "last_recorded": "2026-11-27T18:49:46-06:00"
     }
   ],
   "prices": {
