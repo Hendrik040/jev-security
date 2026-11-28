@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Siege drawing kit</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=VT323&family=Fragment+Mono&family=Inter+Tight:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="gal">
+  <header>
+    <span class="chip">the siege / drawing kit</span>
+    <h1>Who is who on the board</h1>
+    <p class="sub">Everything below is drawn in code and shown through the real stage: a low-resolution canvas, one ordered-dither pass to black, white and pink, then a whole-number upscale. Pink means one thing: the lookout has raised the alarm. Its lantern, its beam, its ring and the body it called out are pink. Nothing else ever is, on the board or around it.</p>
+  </header>
+
+  <section>
+    <h2><span class="chip">0</span> The line-up</h2>
+    <p>Everyone who walks the road towards a castle, side by side. Each attacker should be recognisable by its outline alone. The swarm and the festival crowd are formations: one sprite is a knot of four.</p>
+    <div class="gal-lineup" id="lineup"></div>
+    <h3>Look-alikes on purpose, facing both ways</h3>
+    <p class="gal-p">The impostor wears the garrison's kit put on wrong: his spear is upside down (pennant at the foot) and his plume stands up at the front. That holds whichever way he walks. The festival crowd is the swarm with pennants on poles where the torches would be: a pennant hangs on its pole, a flame floats clear of the fist and throws a spark. The lone scout carries a lantern on a pole, so he is never one more villager.</p>
+    <div class="gal-lineup" id="pairs"></div>
+    <h3>Called out, standing in a knot</h3>
+    <div class="gal-frame"><canvas class="stage" id="knot"></canvas></div>
+  </section>
+
+  <section>
+    <h2><span class="chip">1</span> Every unit</h2>
+    <p>Visitors: frame 1, frame 2, then the same two frames called out. Defenders are never called out, so they have two frames only.</p>
+    <h3>Attackers</h3>
+    <div class="gal-grid" id="units-attacker"></div>
+    <h3>Not attackers</h3>
+    <div class="gal-grid" id="units-neutral"></div>
+    <h3>Defenders</h3>
+    <div class="gal-grid" id="units-defender"></div>
+  </section>
+
+  <section>
+    <h2><span class="chip">2</span> A castle taking damage</h2>
+    <p>Every quarter changes the outline. A wall is breached to the ground in a V with rubble in front of it, then falls to stubs, then leaves a black gap; the walls facing the camera go first. Towers lose their tops on a slant, then fall to stumps. The king's pennant shortens, hangs at half-mast, then the mast snaps; the top of the keep is bitten away from one corner and the king himself bows, then kneels. A dead castle is the same stone with the lights out.</p>
+    <h3>Walls and king together</h3>
+    <div class="gal-grid" id="castles"></div>
+    <h3>Walls only (king 1)</h3>
+    <div class="gal-grid" id="castles-walls"></div>
+    <h3>King only (walls 1)</h3>
+    <div class="gal-grid" id="castles-king"></div>
+    <h3>Gate at the back</h3>
+    <div class="gal-grid" id="castles-back"></div>
+    <h3>The lookout: one lantern, three fills</h3>
+    <div class="gal-grid" id="lookouts"></div>
+  </section>
+
+  <section>
+    <h2><span class="chip">3</span> A busy road</h2>
+    <p id="crowd-note"></p>
+    <div class="gal-frame"><canvas class="stage" id="crowd"></canvas><span class="chip o gal-fps" id="fps">-- fps</span></div>
+    <div class="gal-note">Add <a href="?stress=1">?stress=1</a> for four castles and about 150 units, or <a href="?scale=4">?scale=4</a> to look closer.</div>
+  </section>
+</div>
+
+<script type="module">
+import { makeIso, depthKey } from './src/iso.js';
+import { createStage, drawGround, drawCastle, castleLayout, drawBeam, drawRing, drawBurst } from './src/draw.js';
+import { UNITS, drawUnit } from './src/units.js';
+
+const params = new URLSearchParams(location.search);
+const SCALE = Math.max(1, Math.min(8, Number(params.get('scale')) || 2));
+const STRESS = params.has('stress');
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+};
+
+// A plain black strip with one white line for the units to stand on.
+// place(draw) puts things on it; finish() adds the line and dithers.
+function strip(canvas, width, height, feetY) {
+  const stage = createStage(canvas, { width, height });
+  stage.fit(width * SCALE);
+  stage.ctx.fillStyle = '#000';
+  stage.ctx.fillRect(0, 0, width, height);
+  stage.finish = () => {
+    stage.ctx.fillStyle = '#fff';
+    stage.ctx.fillRect(4, feetY + 1, width - 8, 1);
+    stage.present();
+  };
+  return stage;
+}
+
+// A strip of units with their names underneath. entries: [id, { dir, name }]
+function lineup(hostId, entries) {
+  const host = document.getElementById(hostId);
+  const canvas = el('canvas', 'stage');
+  const W = 572, H = 44, slot = W / entries.length;
+  const stage = strip(canvas, W, H, 34);
+  entries.forEach(([id, o = {}], i) => drawUnit(stage.ctx, Math.round(slot * (i + 0.5)), 34, id, { frame: 0, dir: o.dir || 1 }));
+  stage.finish();
+  const frame = el('div', 'gal-frame');
+  frame.append(canvas);
+  const names = el('div', 'names');
+  names.style.gridTemplateColumns = `repeat(${entries.length}, 1fr)`;
+  names.style.width = W * SCALE + 2 + 'px';
+  for (const [id, o = {}] of entries) names.append(el('div', UNITS[id].role === 'attacker' ? '' : 'n', o.name || id));
+  host.append(frame, names);
+}
+
+// ---- 0: the line-up
+lineup('lineup', ['scouts', 'swarm', 'ram', 'knights', 'ladder_crew', 'archers', 'impostor', 'catapult', 'villager', 'festival'].map((id) => [id]));
+
+// ---- 0a: the pairs that are meant to look alike, both ways round
+lineup('pairs', [
+  ['gatekeeper'], ['impostor'],
+  ['gatekeeper', { dir: -1, name: 'gatekeeper <' }], ['impostor', { dir: -1, name: 'impostor <' }],
+  ['swarm'], ['festival'], ['lone_scout'], ['villager'],
+]);
+
+// ---- 0b: flagged units close together, back to front
+{
+  const W = 572, H = 48, Y = 36;
+  const stage = strip(document.getElementById('knot'), W, H, Y);
+  const put = (id, x, dy = 0, frame = 0) => drawUnit(stage.ctx, x, Y + dy, id, { frame, flagged: true });
+  // a ram with two knights behind it
+  put('knights', 30, -5); put('knights', 74, -6, 1); put('ram', 52, 1);
+  // two swarms
+  put('swarm', 126, -3); put('swarm', 146, 2, 1);
+  // scouts and archers
+  put('archers', 196, -3); put('scouts', 212, -1); put('archers', 222, 2, 1); put('scouts', 238, 2, 1);
+  // ladders and a catapult
+  put('catapult', 300, -3); put('ladder_crew', 288, 1); put('ladder_crew', 314, 4, 1);
+  // a mixed push at a gate
+  put('catapult', 386, -4, 1); put('knights', 372, -2); put('archers', 408, -2); put('ram', 394, 1, 1); put('swarm', 368, 4, 1);
+  // a false alarm: the festival crowd, called out
+  put('festival', 470, -3); put('festival', 490, 2, 1);
+  put('villager', 530, 0); put('impostor', 546, 1);
+  stage.finish();
+}
+
+// ---- 1: every unit, both frames, plain and (for visitors) called out
+for (const id of Object.keys(UNITS)) {
+  const u = UNITS[id];
+  const card = el('div', 'gal-card');
+  const canvas = el('canvas', 'stage');
+  const poses = u.role === 'defender' ? [[0, false], [1, false]] : [[0, false], [1, false], [0, true], [1, true]];
+  const W = 156, H = 46;
+  const stage = strip(canvas, W, H, 36);
+  poses.forEach(([frame, flagged], i) => {
+    const x = poses.length === 2 ? W * (0.3 + 0.4 * i) : (W / 4) * (i + 0.5);
+    drawUnit(stage.ctx, Math.round(x), 36, id, { frame, flagged });
+  });
+  stage.finish();
+  const cap = el('div', 'cap');
+  cap.append(el('span', 'chip', id), el('span', 'label', u.label));
+  card.append(canvas, cap);
+  document.getElementById('units-' + u.role).append(card);
+}
+
+// ---- 2: one castle through its states
+const still = { alive: true, alarm: 0, lookoutBusy: 0, wallHp: 1, kingHp: 1 };
+const castleShots = [
+  { cap: 'walls 1 · king 1', state: { ...still } },
+  { cap: 'walls 0.75 · king 0.75', state: { ...still, wallHp: 0.75, kingHp: 0.75 } },
+  { cap: 'walls 0.5 · king 0.5', state: { ...still, wallHp: 0.5, kingHp: 0.5 } },
+  { cap: 'walls 0.25 · king 0.25', state: { ...still, wallHp: 0.25, kingHp: 0.25 } },
+  { cap: 'dead', state: { ...still, wallHp: 0, kingHp: 0, alive: false } },
+  { host: 'castles-walls', cap: 'walls 1', state: { ...still } },
+  { host: 'castles-walls', cap: 'walls 0.75', state: { ...still, wallHp: 0.75 } },
+  { host: 'castles-walls', cap: 'walls 0.5', state: { ...still, wallHp: 0.5 } },
+  { host: 'castles-walls', cap: 'walls 0.25', state: { ...still, wallHp: 0.25 } },
+  { host: 'castles-king', cap: 'king 0.75', state: { ...still, kingHp: 0.75 } },
+  { host: 'castles-king', cap: 'king 0.5', state: { ...still, kingHp: 0.5 } },
+  { host: 'castles-king', cap: 'king 0.25', state: { ...still, kingHp: 0.25 } },
+  { host: 'castles-back', cap: 'gate ne', gateSide: 'ne', state: { ...still } },
+  { host: 'castles-back', cap: 'gate nw · walls 0.5', gateSide: 'nw', state: { ...still, wallHp: 0.5 } },
+  { host: 'castles-back', cap: 'gate se', gateSide: 'se', state: { ...still } },
+  { host: 'lookouts', cap: 'idle', state: { ...still } },
+  { host: 'lookouts', cap: 'looking', state: { ...still, lookoutBusy: 1 } },
+  { host: 'lookouts', cap: 'alarm', alarmChip: true, state: { ...still, alarm: 1 }, ring: true },
+  { host: 'lookouts', cap: 'portcullis dropping · wall archers', state: { ...still }, port: 0, archers: true },
+  { host: 'lookouts', cap: 'portcullis shut', state: { ...still }, port: 1 },
+].map((shot) => {
+  const card = el('div', 'gal-card');
+  const canvas = el('canvas', 'stage');
+  const W = 172, H = 136;
+  const stage = createStage(canvas, { width: W, height: H });
+  stage.fit(W * SCALE);
+  const iso = makeIso({ ox: W / 2, oy: 26 });
+  const castle = { x: 3, y: 3, size: 6, gateSide: shot.gateSide || 'sw' };
+  const lay = castleLayout(castle);
+  const ground = document.createElement('canvas');
+  ground.width = W; ground.height = H;
+  // a stub of road from the gate to the edge of the picture
+  const n = { sw: [0, 1], se: [1, 0], nw: [-1, 0], ne: [0, -1] }[lay.gateSide];
+  const roads = [1, 2, 3].map((k) => [Math.floor(lay.gate.x + n[0] * k), Math.floor(lay.gate.y + n[1] * k)]);
+  drawGround(ground.getContext('2d'), iso, { size: 12, roads, courts: [castle] });
+  const cap = el('div', 'cap');
+  cap.append(el('span', 'chip' + (shot.state.alive ? (shot.alarmChip ? ' p' : '') : ' o'), shot.cap));
+  card.append(canvas, cap);
+  document.getElementById(shot.host || 'castles').append(card);
+  return { ...shot, stage, iso, castle, lay, ground };
+});
+
+function drawCastleShot(s, t) {
+  const { stage, iso, castle, lay } = s;
+  const ctx = stage.ctx;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, stage.width, stage.height);
+  ctx.drawImage(s.ground, 0, 0);
+  const state = { ...s.state };
+  if (s.ring) state.alarm = 0.5 + 0.5 * Math.cos(t * 3);
+  const items = drawCastle(ctx, iso, castle, state, t);
+  if (s.port != null) {
+    const [px, py] = iso.toScreen(lay.gateFace.x, lay.gateFace.y);
+    items.push({ key: lay.gateFace.key, draw: () => drawUnit(ctx, px, py, 'portcullis', { frame: s.port, dir: lay.gateDir }) });
+  }
+  if (s.archers) {
+    lay.wallWalk.filter((_, n) => n % 2 === 0).forEach((w) => {
+      const [ax, ay] = iso.toScreen(w.x, w.y, w.z);
+      items.push({ key: w.key, draw: () => drawUnit(ctx, ax, ay, 'def_archers', { t, dir: w.side === 'nw' || w.side === 'sw' ? -1 : 1 }) });
+    });
+  }
+  items.sort((a, b) => a.key - b.key);
+  for (const it of items) it.draw();
+  if (s.ring) {
+    const at = iso.toScreen(lay.beacon.x, lay.beacon.y, lay.beacon.z);
+    const p = (t * 0.8) % 1;
+    drawRing(ctx, at, 8 + p * 30, true, 1 - p);
+  }
+  stage.present();
+}
+
+// ---- 3: a road with walkers on it
+//
+// Spacing is part of the silhouette. Walkers queue: each one gets a slot as
+// long as its own sprite plus a clear gap, so nobody overlaps the one in
+// front, and a group is one formation sprite rather than a dozen singles.
+const GAP = 7; // clear pixels between one sprite and the next along the road
+const SPEED = 0.9; // tiles per second
+
+function measure(p) {
+  const seg = [];
+  let total = 0;
+  for (let k = 1; k < p.length; k++) {
+    const l = Math.hypot(p[k][0] - p[k - 1][0], p[k][1] - p[k - 1][1]);
+    seg.push(l); total += l;
+  }
+  return { p, seg, total };
+}
+
+/** Put a cast in single file on a road: each walker's slot is its width plus the gap. Small ones keep to alternate sides. */
+function queue(ids, road, pathIndex) {
+  let at = 0, sideOf = 1;
+  const out = ids.map((id, i) => {
+    const w = UNITS[id].w;
+    const mine = at;
+    const next = UNITS[ids[(i + 1) % ids.length]].w;
+    at += (w / 2 + next / 2 + GAP) / 10;
+    sideOf = -sideOf;
+    return { id, path: pathIndex, at: mine, lat: w > 16 ? 0 : 0.75 * sideOf, phase: (i * 0.37) % 1 };
+  });
+  const cycle = Math.max(at, road.total + 0.5);
+  for (const w of out) w.cycle = cycle;
+  return out;
+}
+
+function posOn(m, d) {
+  const { p, seg } = m;
+  for (let k = 0; k < seg.length; k++) {
+    if (d <= seg[k] || k === seg.length - 1) {
+      const f = Math.min(1, d / seg[k]);
+      const dx = p[k + 1][0] - p[k][0], dy = p[k + 1][1] - p[k][1];
+      let nx = -dy / seg[k], ny = dx / seg[k];
+      // ease the sideways offset round a corner so nobody jumps
+      const blend = (j, w) => {
+        const ex = p[j + 1][0] - p[j][0], ey = p[j + 1][1] - p[j][1];
+        nx = nx * w + (-ey / seg[j]) * (1 - w);
+        ny = ny * w + (ex / seg[j]) * (1 - w);
+      };
+      if (k > 0 && d < 1) blend(k - 1, 0.5 + 0.5 * d);
+      else if (k < seg.length - 1 && seg[k] - d < 1) blend(k + 1, 0.5 + 0.5 * (seg[k] - d));
+      return { x: p[k][0] + dx * f, y: p[k][1] + dy * f, nx, ny, dir: dx - dy >= 0 ? 1 : -1 };
+    }
+    d -= seg[k];
+  }
+}
+
+const scene = (() => {
+  const canvas = document.getElementById('crowd');
+  const stage = createStage(canvas);
+  stage.fit(stage.width * SCALE);
+  let size, iso, castles, states, paths;
+  const roads = [];
+  const standing = []; // { id, x, y, z, key, dir, phase }
+  const marchers = []; // { id, x, y0, y1, off, phase }
+  const tilesAlong = (a, b, wide, corner) => {
+    const n = Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]));
+    const dx = (b[0] - a[0]) / (n || 1), dy = (b[1] - a[1]) / (n || 1);
+    // corner: run on past the end by the half-width so a bend is square
+    for (let k = 0; k <= n + (corner ? wide : 0); k++) {
+      for (let w = -wide; w <= wide; w++) roads.push([Math.floor(a[0] + dx * k - dy * w), Math.floor(a[1] + dy * k + dx * w)]);
+    }
+  };
+  const stand = (id, x, y, o = {}) => standing.push({ id, x, y, z: o.z || 0, key: o.key == null ? depthKey(x, y) : o.key, dir: o.dir || 1, phase: o.phase || 0, frame: o.frame });
+  let casts;
+  if (STRESS) {
+    // four castles in a row, gates to the camera, four parallel roads: the same wave walks up all four
+    const PITCH = 9, NY = 21;
+    size = [8 + 3 * PITCH, NY];
+    iso = makeIso({ ox: 8 + NY * 10, oy: 36 });
+    castles = [0, 1, 2, 3].map((k) => ({ x: 1 + PITCH * k, y: 1, size: 6, gateSide: 'sw' }));
+    states = [[1, 1], [0.75, 1], [0.5, 0.75], [0.25, 0.5]].map(([wallHp, kingHp]) => ({ wallHp, kingHp, alive: true }));
+    paths = castles.map((c) => {
+      const lay = castleLayout(c);
+      return [[lay.gate.x, NY + 0.4], [lay.gate.x, lay.gate.y - 0.1]];
+    });
+    const wave = ['villager', 'swarm', 'scouts', 'ram', 'impostor', 'festival', 'knights', 'ladder_crew', 'archers', 'catapult'];
+    casts = paths.map(() => wave);
+    // the next waves, marching up the fields between the roads in open order
+    const rows = ['villager', 'scouts', 'impostor', 'lone_scout', 'villager', 'gatekeeper', 'mason'];
+    for (let k = 0; k < 3; k++) {
+      [0.75, 2.25, 3.75, 5.25].forEach((col, c) => {
+        rows.forEach((id, r) => marchers.push({ id, x: 6 + PITCH * k + col, y0: 9.4, y1: NY, off: r * 1.65 + (c % 2 ? 0.8 : 0), phase: (r * 0.21 + c * 0.13 + k * 0.4) % 1 }));
+      });
+    }
+    // riders and works down the two outer strips
+    ['patrol', 'sortie', 'patrol', 'sortie', 'patrol'].forEach((id, r) => stand(id, 1.3, 10 + r * 2.5, { dir: 1, phase: r * 0.1 }));
+    ['shields', 'brace', 'shields', 'barricade', 'shields'].forEach((id, r) => stand(id, size[0] - 1.2, 9.8 + r * 2.5, { dir: -1, phase: r * 0.1 }));
+  } else {
+    size = [22, 20];
+    iso = makeIso({ ox: 278, oy: 50 });
+    castles = [{ x: 11, y: 3, size: 6, gateSide: 'sw' }];
+    states = [{ wallHp: 1, kingHp: 1, alive: true }];
+    const lay = castleLayout(castles[0]);
+    // a long road round the castle, three tiles wide
+    paths = [[[3.5, -0.4], [3.5, 16.5], [lay.gate.x, 16.5], [lay.gate.x, lay.gate.y - 0.1]]];
+    casts = [['villager', 'scouts', 'swarm', 'villager', 'knights', 'impostor', 'ram', 'festival', 'archers', 'villager', 'ladder_crew', 'lone_scout', 'catapult', 'mason', 'patrol']];
+  }
+  for (const p of paths) for (let k = 1; k < p.length; k++) tilesAlong(p[k - 1], p[k], 1, k < p.length - 1);
+  const ground = document.createElement('canvas');
+  ground.width = stage.width; ground.height = stage.height;
+  drawGround(ground.getContext('2d'), iso, { size, roads, courts: castles });
+
+  const measured = paths.map(measure);
+  const walkers = [];
+  casts.forEach((ids, i) => walkers.push(...queue(ids, measured[i], i)));
+  const lays = castles.map(castleLayout);
+
+  // the garrison
+  castles.forEach((c, i) => {
+    const lay = lays[i];
+    const hp = states[i].wallHp;
+    lay.wallWalk.forEach((s, n) => {
+      const back = s.side === 'ne' || s.side === 'nw';
+      if (n % 2 || !(hp === 1 || (hp >= 0.75 && back))) return;
+      stand('def_archers', s.x, s.y, { z: s.z, key: s.key, dir: s.side === 'nw' || s.side === 'sw' ? -1 : 1, phase: n * 0.3 });
+    });
+    stand('portcullis', lay.gateFace.x, lay.gateFace.y, { key: lay.gateFace.key, dir: lay.gateDir, frame: 0 });
+    stand('gatekeeper', lay.outside.x + 1.6, lay.outside.y - 0.05, { dir: -1 });
+    stand('barricade', lay.outside.x - 2.9, lay.outside.y + 0.1);
+    stand('mason', lay.outside.x + 2.7, lay.outside.y - 0.1, { dir: -1 });
+    if (!STRESS) {
+      stand('shields', lay.court.x1 + 1.6, lay.court.y0 + 2.4);
+      stand('sortie', lay.court.x1 + 3.4, lay.court.y1 + 1.2, { dir: -1 });
+      stand('brace', lay.outside.x - 4.6, lay.outside.y + 2.4);
+    }
+  });
+  return { stage, iso, castles, states, lays, ground, measured, walkers, marchers, standing, onScreen: 0 };
+})();
+
+document.getElementById('crowd-note').textContent = STRESS
+  ? 'Stress check: four castles and about 150 units on one 576 x 336 stage, one dither pass per frame (the chip counts the units drawn in the last frame). The same wave walks up all four roads in single file; the next waves march up the fields in open order. The castles stand at walls 1, 0.75, 0.5 and 0.25.'
+  : 'One castle. Walkers queue in single file with a clear gap between sprites and keep to alternate sides of a three-tile road. The lookout looks at each one as it passes (white dotted beam, lantern white); attackers it calls out turn pink. Nobody is pink before that. The impostor walks through.';
+
+function drawScene(t) {
+  const { stage, iso, castles, states, lays, ground, measured, walkers, marchers, standing } = scene;
+  const ctx = stage.ctx;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, stage.width, stage.height);
+  ctx.drawImage(ground, 0, 0);
+
+  const items = [];
+  const cold = [], hot = [];
+  const alarm = castles.map(() => 0);
+  const busy = castles.map(() => 0);
+  for (const w of walkers) {
+    const m = measured[w.path];
+    const d = (w.at + t * SPEED) % w.cycle;
+    if (d > m.total) continue; // through the gate
+    const q = posOn(m, d);
+    const left = m.total - d; // tiles still to walk
+    const squeeze = Math.min(1, Math.max(0, (left - 1.4) / 2.5)); // file through the gate
+    const x = q.x + q.nx * w.lat * squeeze, y = q.y + q.ny * w.lat * squeeze;
+    const role = UNITS[w.id].role;
+    const judged = left < 7.5;
+    const flagged = judged && role === 'attacker' && w.id !== 'impostor';
+    // one look at a time per lookout: the walker nearest the judging line wins
+    if (left < 8.8 && left >= 7.5 && !(cold[w.path] && cold[w.path].left < left)) {
+      cold[w.path] = { c: w.path, x, y, hot: false, left };
+      busy[w.path] = 1;
+    }
+    if (flagged && left > 6.2 && !(hot[w.path] && hot[w.path].left > left)) {
+      hot[w.path] = { c: w.path, x, y, hot: true, left };
+      alarm[w.path] = Math.max(alarm[w.path], (left - 6.2) / 1.3);
+    }
+    const [sx, sy] = iso.toScreen(x, y);
+    items.push({ key: depthKey(x, y), draw: () => drawUnit(ctx, sx, sy, w.id, { t: t + w.phase, flagged, dir: q.dir }) });
+  }
+  for (const m of marchers) {
+    const span = m.y1 - m.y0;
+    const y = m.y1 - ((m.off + t * SPEED) % span);
+    const [sx, sy] = iso.toScreen(m.x, y);
+    items.push({ key: depthKey(m.x, y), draw: () => drawUnit(ctx, sx, sy, m.id, { t: t + m.phase, dir: 1 }) });
+  }
+  for (const s of standing) {
+    const [sx, sy] = iso.toScreen(s.x, s.y, s.z);
+    items.push({ key: s.key, draw: () => drawUnit(ctx, sx, sy, s.id, { t: t + s.phase, dir: s.dir, frame: s.frame }) });
+  }
+  scene.onScreen = items.length + castles.length; // every walker, marcher and defender drawn, plus the kings
+  castles.forEach((c, i) => {
+    for (const it of drawCastle(ctx, iso, c, { ...states[i], alarm: alarm[i], lookoutBusy: busy[i] }, t)) items.push(it);
+  });
+  items.sort((a, b) => a.key - b.key);
+  for (const it of items) it.draw();
+
+  for (const b of [...cold, ...hot]) {
+    if (!b) continue;
+    const lay = lays[b.c];
+    const from = iso.toScreen(lay.beacon.x, lay.beacon.y, lay.beacon.z);
+    const to = iso.toScreen(b.x, b.y, 6);
+    drawBeam(ctx, [from[0], from[1] + 6], to, b.hot);
+  }
+  castles.forEach((c, i) => {
+    if (alarm[i] <= 0) return;
+    const lay = lays[i];
+    const at = iso.toScreen(lay.beacon.x, lay.beacon.y, lay.beacon.z);
+    drawRing(ctx, at, 8 + (1 - alarm[i]) * 30, true, alarm[i]);
+  });
+  if (!STRESS) {
+    // a hit on the wall now and then, to show the burst
+    const p = (t * 0.5) % 1;
+    const lay = lays[0];
+    drawBurst(ctx, iso.toScreen(lay.court.x1 + 1.1, lay.court.y1 - 1.5, 8), p * 2.5, false);
+  }
+  stage.present();
+}
+
+// ---- the loop (the clock lives here, never in the drawing code)
+const fpsEl = document.getElementById('fps');
+const T0 = Number(params.get('t')) || 0; // start the clock later, to look at another moment
+let t0 = null, frames = 0, spent = 0, mark = 0, tick = 0;
+function loop(now) {
+  if (t0 == null) { t0 = now; mark = now; }
+  const t = T0 + (now - t0) / 1000;
+  const a = performance.now();
+  // the castle cards only wave a pennant, so they take turns: a quarter of them per frame
+  // (the alarm card pulses, so it is drawn every frame)
+  castleShots.forEach((s, n) => {
+    if (s.ring || !s.drawn || (tick + n) % 4 === 0) drawCastleShot(s, t);
+    s.drawn = true;
+  });
+  tick++;
+  const b = performance.now();
+  drawScene(t);
+  spent += performance.now() - b;
+  frames++;
+  if (now - mark >= 500) {
+    fpsEl.textContent = `${Math.round((frames * 1000) / (now - mark))} fps · ${(spent / frames).toFixed(1)} ms · ${scene.onScreen} units`;
+    frames = 0; spent = 0; mark = now;
+  }
+  window.__siege = { t, sceneMs: performance.now() - b, castlesMs: b - a, units: scene.onScreen };
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
