@@ -183,3 +183,30 @@ test("gold per dollar: 200 looks at $0.00008 cost about 200 gold", () => {
   const total = 200 * 0.00008 * CONFIG.goldPerDollar;
   assert.ok(Math.abs(total - 200) < 1, `200 looks cost ${total} gold`);
 });
+
+// ---- the companion noul: the choice has no "none" option ----
+
+test("an alarm whose companion noul says the request shows no attack sends the scout, not the counter the choice was forced to name", () => {
+  const answer = { ok: true, hostile: 0.9, any_attack: 0.1, kind: "catapult", severity: 4 };
+  assert.deepEqual(decide(answer), { action: "unsure", counter: "scout", squad: 1 });
+});
+
+test("the companion noul only overrules the choice below the unsure threshold", () => {
+  const at = (any_attack) => decide({ ok: true, hostile: 0.9, any_attack, kind: "ram", severity: 0 });
+  assert.equal(at(0.3).action, "alarm");
+  assert.equal(at(0.3).counter, "brace");
+  assert.equal(at(0.29).action, "unsure");
+  assert.equal(at(0.95).counter, "brace");
+});
+
+test("an answer without a usable companion noul is decided on hostile and kind alone", () => {
+  const base = { ok: true, hostile: 0.9, kind: "ram", severity: 0 };
+  assert.equal(decide(base).action, "alarm");
+  assert.equal(decide({ ...base, any_attack: null }).action, "alarm");
+  assert.equal(decide({ ...base, any_attack: "no" }).action, "alarm");
+});
+
+test("the companion noul never turns a pass or an unsure into anything else", () => {
+  assert.equal(decide({ ok: true, hostile: 0.1, any_attack: 0.99, kind: "ram", severity: 0 }).action, "pass");
+  assert.equal(decide({ ok: true, hostile: 0.5, any_attack: 0.01, kind: "ram", severity: 0 }).action, "unsure");
+});

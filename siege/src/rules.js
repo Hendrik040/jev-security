@@ -69,7 +69,14 @@ export function decide(answer, thresholds = CONFIG.thresholds) {
   const hostile = answer.hostile;
   if (typeof hostile !== "number" || !Number.isFinite(hostile)) return silent;
 
-  if (hostile >= thresholds.alarm) {
+  // The choice has no "none" option, so it always names a kind. The companion
+  // noul any_attack says whether the request shows an attack at all; when it
+  // plainly says no, the named kind is a forced pick and nobody acts on it:
+  // the alarm becomes one scout. A missing companion leaves the choice alone.
+  const anyAttack = answer.any_attack;
+  const forcedPick = typeof anyAttack === "number" && Number.isFinite(anyAttack) && anyAttack < thresholds.unsure;
+
+  if (hostile >= thresholds.alarm && !forcedPick) {
     const counter = isAttack(answer.kind) ? COUNTERS[answer.kind].unit : null;
     return { action: "alarm", counter, squad: squadFor(answer.severity) };
   }
