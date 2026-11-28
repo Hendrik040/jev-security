@@ -1,10 +1,11 @@
 // Loading a round: a scenario plus the recordings made from it.
 //
 //   parseJsonl(text)                               -> object[]
-//   checkRound(meta, scenarioText, recordings)     -> Promise<{ok: true} | {ok: false, message}>
-//   buildRound(meta, scenarioText, recordings, config)
+//   checkRound(meta, scenarioText, recordings, questions)
+//                                                  -> Promise<{ok: true} | {ok: false, message}>
+//   buildRound(meta, scenarioText, recordings, config, questions)
 //   loadRound(baseUrl, roundName, {fetch, config}) -> Promise<{meta, events, answersByModel,
-//                                                              round, lookouts, missing}>
+//                                                              round, lookouts, missing, questions}>
 //
 //   meta        recordings/<round>/meta.json, parsed:
 //               {round, scenario_file, scenario_sha256, created,
@@ -19,6 +20,13 @@
 //               the rules can only charge nothing for.
 //   missing     lookouts meta.json lists whose recording file is not there:
 //               {name, file}. They get no castle; the page should say so.
+//   questions   recordings/<round>/questions.json, parsed: the wording every
+//               lookout of the round was asked ({questions_sha256, jev_model,
+//               questions, kind_options, severity_levels, state_constants,
+//               llm_system}), or null when the round has no such file. Its
+//               questions_sha256 has to be the one meta.json pins; a file
+//               with another hash describes other questions than the ones
+//               the answers on screen were given to, and the round is refused.
 //
 // Everything except loadRound works on texts, so it runs the same in the
 // browser and under node --test. Only loadRound fetches.
@@ -124,6 +132,31 @@ function metaProblem(meta) {
   return null;
 }
 
+// What is wrong with the questions file, or null when it can be shown beside
+// this round's answers. `questions` is questions.json, parsed.
+function questionsProblem(meta, questions) {
+  if (questions === null || typeof questions !== "object" || Array.isArray(questions)) {
+    return "questions.json is not a JSON object.";
+  }
+  const theirs = hashOf(questions.questions_sha256);
+  if (theirs === null) return "questions.json has no questions_sha256, so it cannot be checked against meta.json.";
+  const pinned = hashOf(meta.questions_sha256);
+  if (pinned === null) {
+    return "meta.json has no questions_sha256, so questions.json cannot be checked against what the lookouts were asked.";
+  }
+  if (theirs !== pinned) {
+    return (
+      `questions.json does not hold the questions this round was recorded with: ` +
+      `meta.json expects questions_sha256 ${pinned}, the file has ${theirs}.`
+    );
+  }
+  const asked = questions.questions;
+  if (asked === null || typeof asked !== "object" || Array.isArray(asked)) {
+    return "questions.json lists no questions.";
+  }
+  return null;
+}
+
 const roundPrefix = (meta) => (isText(meta?.round) ? `Round "${meta.round}": ` : "");
 
 // A sha256 as written in meta.json or in a recording line, or null.
@@ -142,7 +175,7 @@ function firstAnswer(events, answers, fails) {
 
 // Reads everything and either returns the parsed round or the reason it is
 // refused. checkRound and buildRound are two views of this one pass.
-async function inspect(meta, scenarioText, recordings) {
+async function inspect(meta, scenarioText, recordings, questions = null) {
   const refuse = (message) => ({ ok: false, message: roundPrefix(meta) + message });
 
   const problem = metaProblem(meta);
@@ -250,21 +283,38 @@ async function inspect(meta, scenarioText, recordings) {
     return refuse(`none of the recordings meta.json lists is there (${files}).`);
   }
 
-  return { ok: true, events, answersByModel, lookouts, missing };
+  // Last, the wording: the scenario and the recordings are the bigger
+  // mismatch and are named first. No questions file is not a mismatch.
+  const wording = questions ?? null;
+  if (wording !== null) {
+    const unfit = questionsProblem(meta, wording);
+    if (unfit) return refuse(unfit);
+  }
+
+  return { ok: true, events, answersByModel, lookouts, missing, questions: wording };
 }
 
-export async function checkRound(meta, scenarioText, recordings) {
-  const found = await inspect(meta, scenarioText, recordings);
+export async function checkRound(meta, scenarioText, recordings, questions = null) {
+  const found = await inspect(meta, scenarioText, recordings, questions);
   return found.ok ? { ok: true } : { ok: false, message: found.message };
 }
 
 // The whole round from texts already in hand. Throws an Error carrying
-// checkRound's message when the round is refused.
-export async function buildRound(meta, scenarioText, recordings, config = CONFIG) {
-  const found = await inspect(meta, scenarioText, recordings);
+// checkRound's message when the round is refused. `questions` is the parsed
+// questions.json of the round, or null/undefined when there is none.
+export async function buildRound(meta, scenarioText, recordings, config = CONFIG, questions = null) {
+  const found = await inspect(meta, scenarioText, recordings, questions);
   if (!found.ok) throw new Error(found.message);
   const { events, answersByModel, lookouts, missing } = found;
-  return { meta, events, answersByModel, round: resolve(events, answersByModel, config), lookouts, missing };
+  return {
+    meta,
+    events,
+    answersByModel,
+    round: resolve(events, answersByModel, config ?? CONFIG),
+    lookouts,
+    missing,
+    questions: found.questions,
+  };
 }
 
 // One path segment the loader is willing to put into a URL: no dot files, no
@@ -325,12 +375,31 @@ export async function loadRound(baseUrl, roundName, options = {}) {
     url: `${roundUrl}/${safeFile(model.file, "the recording")}`,
   }));
 
-  const [scenarioText, ...texts] = await Promise.all([
+  // The wording is only asked for when meta.json pins its hash: without the
+  // pin nothing says the file belongs to these answers, so it is not shown.
+  const questionsUrl = `${roundUrl}/questions.json`;
+  const pinsQuestions = isText(meta.questions_sha256);
+
+  const [scenarioText, questionsText, ...texts] = await Promise.all([
     fetchText(fetchFn, scenarioUrl),
+    pinsQuestions ? fetchText(fetchFn, questionsUrl) : null,
     ...lookoutFiles.map(({ url }) => fetchText(fetchFn, url)),
   ]);
   if (scenarioText === null) {
     throw new Error(`Round "${roundName}": its scenario ${scenarioUrl} was not found.`);
+  }
+
+  // A round without the file (404) still loads; the report then shows the
+  // answers without the wording.
+  let questions = null;
+  if (questionsText !== null) {
+    try {
+      questions = JSON.parse(questionsText);
+    } catch {
+      throw new Error(`${questionsUrl}: questions.json is not valid JSON.`);
+    }
+    // JSON null would read as "no file"; it is a file with nothing usable in it.
+    if (questions === null) throw new Error(`${questionsUrl}: questions.json is not a JSON object.`);
   }
 
   const recordings = {};
@@ -338,5 +407,5 @@ export async function loadRound(baseUrl, roundName, options = {}) {
     if (texts[i] !== null) recordings[key] = texts[i];
   });
 
-  return buildRound(meta, scenarioText, recordings, config);
+  return buildRound(meta, scenarioText, recordings, config, questions);
 }

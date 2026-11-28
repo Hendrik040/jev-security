@@ -657,3 +657,149 @@ test("the badge of a recorded lookout shows the day it was last recorded, not th
   assert.equal(badgeFor(meta, { fixture: false }), "recorded 2026-11-27");
   assert.equal(badgeFor(meta, { ...lookout, fixture: true }), "fixture, not a model");
 });
+
+// ---- questions.json: the wording the lookouts were asked ----
+
+const QUESTIONS_HASH = "c0a8bb7a3e48455787d550b708df7fa8c51ddf54c52fb56fdbee2a25f76ee131";
+
+const questionsDoc = (hash = QUESTIONS_HASH) => ({
+  questions_sha256: hash,
+  jev_model: "jev-1.14.0",
+  questions: {
+    any_attack: { type: "noul", instructions: "Is it part of an attack?", criteria: { true: "yes", false: "no" } },
+    hostile: { type: "noul", instructions: "Is the sender hostile?", criteria: { true: "yes", false: "no" } },
+    kind: { type: "choice", instructions: "Which kind?", criteria: { reconnaissance_probe: "probing" } },
+    severity: { type: "score", instructions: "How much harm?", criteria: ["none", "some"] },
+  },
+  kind_options: { scouts: "reconnaissance_probe" },
+  severity_levels: ["none", "some"],
+  state_constants: { shop: { about: "a shop", edge: "an edge" }, facts_guide: {} },
+  llm_system: "You are the lookout.",
+});
+
+const pinnedRound = () => {
+  const round = goodRound();
+  return { ...round, meta: { ...round.meta, questions_sha256: QUESTIONS_HASH } };
+};
+
+const servedPinnedRound = () => {
+  const { events, meta, files } = servedRound("");
+  const pinned = { ...meta, questions_sha256: QUESTIONS_HASH };
+  files["/recordings/fixture/meta.json"] = JSON.stringify(pinned);
+  return { events, meta: pinned, files };
+};
+
+test("buildRound hands back the questions it was given, as loaded.questions", async () => {
+  const { meta, scenarioText, recordings } = pinnedRound();
+  const questions = questionsDoc();
+  const loaded = await buildRound(meta, scenarioText, recordings, CONFIG, questions);
+  assert.equal(loaded.questions, questions);
+  assert.deepEqual(Object.keys(loaded.round.castles), ["fixture-steady"]);
+});
+
+test("without questions the round still loads and loaded.questions is null", async () => {
+  const { meta, scenarioText, recordings } = pinnedRound();
+  assert.equal((await buildRound(meta, scenarioText, recordings)).questions, null);
+  assert.equal((await buildRound(meta, scenarioText, recordings, CONFIG, null)).questions, null);
+  assert.equal((await buildRound(meta, scenarioText, recordings, CONFIG, undefined)).questions, null);
+});
+
+test("questions with another hash than meta.json pins are refused, naming questions.json", async () => {
+  const { meta, scenarioText, recordings } = pinnedRound();
+  const other = questionsDoc("0".repeat(64));
+  await assert.rejects(buildRound(meta, scenarioText, recordings, CONFIG, other), (error) => {
+    assert.match(error.message, /questions\.json/);
+    assert.match(error.message, /0{64}/, "says which hash the file has");
+    assert.match(error.message, new RegExp(QUESTIONS_HASH), "says which hash meta.json expects");
+    return true;
+  });
+  const check = await checkRound(meta, scenarioText, recordings, other);
+  assert.equal(check.ok, false);
+  assert.match(check.message, /questions\.json/);
+  assert.deepEqual(await checkRound(meta, scenarioText, recordings, questionsDoc()), { ok: true });
+});
+
+test("the questions hash may be upper case on either side", async () => {
+  const { meta, scenarioText, recordings } = pinnedRound();
+  const upper = questionsDoc(QUESTIONS_HASH.toUpperCase());
+  assert.equal((await buildRound(meta, scenarioText, recordings, CONFIG, upper)).questions, upper);
+  const upperMeta = { ...meta, questions_sha256: QUESTIONS_HASH.toUpperCase() };
+  const lower = questionsDoc();
+  assert.equal((await buildRound(upperMeta, scenarioText, recordings, CONFIG, lower)).questions, lower);
+});
+
+test("questions that cannot be checked or read are refused, naming questions.json", async () => {
+  const { meta, scenarioText, recordings } = pinnedRound();
+  // meta.json without the pin cannot vouch for a questions.json.
+  const { questions_sha256: _pin, ...unpinned } = meta;
+  await assert.rejects(buildRound(unpinned, scenarioText, recordings, CONFIG, questionsDoc()), /questions\.json/);
+  // No hash of its own, not an object, or no questions in it.
+  const { questions_sha256: _own, ...noHash } = questionsDoc();
+  for (const bad of [noHash, [], "text", 7, { ...questionsDoc(), questions: null }, { ...questionsDoc(), questions: [] }]) {
+    await assert.rejects(
+      buildRound(meta, scenarioText, recordings, CONFIG, bad),
+      /questions\.json/,
+      JSON.stringify(bad).slice(0, 60),
+    );
+  }
+});
+
+test("a scenario mismatch is still reported first when the questions do not fit either", async () => {
+  const { meta, scenarioText, recordings } = pinnedRound();
+  const check = await checkRound(meta, scenarioText + "\n", recordings, questionsDoc("0".repeat(64)));
+  assert.equal(check.ok, false);
+  assert.match(check.message, /siege-v1\.jsonl is not the scenario/);
+});
+
+test("loadRound fetches questions.json from the round's folder when meta.json pins its hash", async () => {
+  const { files } = servedPinnedRound();
+  files["/recordings/fixture/questions.json"] = JSON.stringify(questionsDoc(), null, 2) + "\n";
+  const { fetch, asked } = fakeFetch(files);
+  const loaded = await loadRound("", "fixture", { fetch });
+  assert.deepEqual(asked.sort(), Object.keys(files).sort());
+  assert.deepEqual(loaded.questions, questionsDoc());
+  assert.deepEqual(Object.keys(loaded.round.castles), ["fixture-steady"]);
+});
+
+test("loadRound: a round without questions.json (404) still loads, with questions null", async () => {
+  const { files } = servedPinnedRound();
+  const { fetch, asked } = fakeFetch(files);
+  const loaded = await loadRound("", "fixture", { fetch });
+  assert.ok(asked.includes("/recordings/fixture/questions.json"), "it was asked for");
+  assert.equal(loaded.questions, null);
+  assert.deepEqual(Object.keys(loaded.round.castles), ["fixture-steady"]);
+});
+
+test("loadRound refuses a questions.json with another hash, or one that is not JSON, naming the file", async () => {
+  const { files } = servedPinnedRound();
+  files["/recordings/fixture/questions.json"] = JSON.stringify(questionsDoc("f".repeat(64)));
+  await assert.rejects(loadRound("", "fixture", { fetch: fakeFetch(files).fetch }), /questions\.json/);
+
+  files["/recordings/fixture/questions.json"] = "<html>not json</html>";
+  await assert.rejects(loadRound("", "fixture", { fetch: fakeFetch(files).fetch }), /questions\.json is not valid JSON/);
+});
+
+test("loadRound does not ask for questions.json when meta.json has no hash to check it against", async () => {
+  const { files } = servedRound("");
+  files["/recordings/fixture/questions.json"] = JSON.stringify(questionsDoc());
+  const { fetch, asked } = fakeFetch(files);
+  const loaded = await loadRound("", "fixture", { fetch });
+  assert.ok(!asked.some((url) => url.endsWith("questions.json")));
+  assert.equal(loaded.questions, null);
+});
+
+test("the committed fixture round loads with its questions.json", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const root = new URL("../../", import.meta.url);
+  const fetch = async (url) => {
+    try {
+      return new Response(await readFile(new URL(`.${url}`, root), "utf8"), { status: 200 });
+    } catch {
+      return new Response("not found", { status: 404 });
+    }
+  };
+  const loaded = await loadRound("", "fixture", { fetch });
+  assert.equal(loaded.questions.questions_sha256, loaded.meta.questions_sha256);
+  assert.deepEqual(Object.keys(loaded.questions.questions), ["any_attack", "hostile", "kind", "severity"]);
+  assert.equal(loaded.lookouts.length, 4);
+});
