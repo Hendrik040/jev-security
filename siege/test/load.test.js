@@ -409,6 +409,7 @@ test("a round with only one fixture lookout loads one castle, badged as a fixtur
       file: "fixture-steady.jsonl",
       fixture: true,
       badge: "fixture, not a model",
+      unpricedLooks: 0,
     },
   ]);
   assert.deepEqual(loaded.missing, []);
