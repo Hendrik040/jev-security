@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Siege board</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --pink: #F386A1; --wood: #B0763A; --steel: #7FA6C6; --cloth: #6FA86E; --flame: #FFC233; }
+  html, body { margin: 0; background: #000; color: #fff; font: 12px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  #wrap { position: relative; margin: 0 auto; overflow: hidden; }
+  #stage { display: block; image-rendering: pixelated; }
+  #labels { position: absolute; inset: 0; pointer-events: none; }
+  #labels span { position: absolute; white-space: nowrap; padding: 0 3px; background: #000; color: #fff; font-size: 10px; line-height: 13px; letter-spacing: 0.04em; text-transform: uppercase; }
+  #labels span.big { font-size: 12px; line-height: 16px; background: #fff; color: #000; }
+  #labels span.dim { color: #9a9a9a; }
+  #labels span.wood { color: var(--wood); } #labels span.camp { color: var(--flame); }
+  #labels span.landing { color: var(--steel); } #labels span.village { color: var(--cloth); }
+  .notes { max-width: 1880px; margin: 0 auto; padding: 14px 20px 40px; }
+  .notes h1 { font-size: 14px; font-weight: 600; margin: 0 0 8px; letter-spacing: 0.06em; text-transform: uppercase; }
+  .notes p { margin: 0 0 8px; max-width: 150ch; color: #cfcfcf; }
+  .notes a { color: #fff; margin-right: 12px; text-underline-offset: 3px; }
+  .notes a.on { background: #fff; color: #000; text-decoration: none; padding: 0 4px; }
+  .notes b { font-weight: 600; color: #fff; }
+  .key i { display: inline-block; width: 18px; height: 2px; vertical-align: middle; margin: 0 5px 2px 0; }
+  .key span { margin-right: 16px; white-space: nowrap; }
+  #count td, #count th { padding: 0 14px 0 0; text-align: right; font-weight: 400; }
+  #count th:first-child, #count td:first-child { text-align: left; }
+  #count th { color: #9a9a9a; }
+</style>
+</head>
+<body>
+<!--
+  The board, laid bare: where things are and how visitors will arrive.
+  A debug view of siege/src/board.js, drawn through the kit's stage (960 x 540,
+  shown at a whole multiple). Nothing here is the show; the world, the castles
+  and the figures are drawn elsewhere and only have to agree with these places.
+
+    /siege/lab/board.html                 forty routes, the same forty in every territory
+    /siege/lab/board.html?show=split      one family per territory: gate, walls, range, road and crowds
+    /siege/lab/board.html?show=scouts     one kind only (any visitor unit; add &n=12 for how many events)
+    /siege/lab/board.html?show=none       places only
+    /siege/lab/board.html?figures=0       no stand-in figures
+    /siege/lab/board.html?t=3             draw the moment t = 3 s once and stop
+    /siege/lab/board.html?mono=1          the kit's own present() and sprites: black and white (pink is for an alarm, and there is none)
+    /siege/lab/board.html?scale=1         stage pixels per screen pixel (default: what fits, 2 on a 1920 screen)
+
+  Colour here is the owner's pick for the figures (direction "c"): wood, steel,
+  cloth and flame beside black and white. In this view a route is tinted by
+  the site it starts from. No pink: nobody has been called out.
+-->
+<div id="wrap"><canvas id="stage"></canvas><div id="labels"></div></div>
+<div class="notes">
+  <h1>The siege / board</h1>
+  <p id="switches"></p>
+  <p class="key">
+    <span><i style="background:var(--wood)"></i>from the wood</span>
+    <span><i style="background:var(--flame)"></i>from the camp</span>
+    <span><i style="background:var(--steel)"></i>from the landing</span>
+    <span><i style="background:var(--cloth)"></i>from the village road</span>
+    <span><b>+</b> gate, wall and corner spots</span>
+    <span><b>o</b> range spots, 5.5 tiles out</span>
+    <span><b>. . .</b> the scouts' loop, the battlefield's edge, the height of walls (34), towers (56) and keep (95)</span>
+  </p>
+  <p>Dots on the ground are tile corners (one tile is 30 x 15 stage pixels) inside the battlefield, the part of each territory that has to stay plain. The box in each top-left corner is the strip kept free for the nameplate. Every territory shows the same events, so the four pictures have to be the same picture four times.</p>
+  <table id="count"></table>
+  <p id="foot"></p>
+</div>
+<script type="module">
+import { createStage } from "../src/draw.js";
+import { makeIso } from "../src/iso.js";
+import { buildBoard, routeFor, pointOnRoute, seedOf, rand, SCALE, PLATE, SITES } from "../src/board.js";
+import { drawUnit } from "../src/units.js";
+import { drawFigure, present as presentColour } from "./dir-c.js";
+
+const query = new URLSearchParams(location.search);
+const SHOW = query.get("show") || "mix";
+const FIGURES = query.get("figures") !== "0";
+const MONO = query.get("mono") === "1";
+const FIXED_T = query.has("t") ? Number(query.get("t")) || 0 : null;
+const N = query.has("n") ? Math.max(1, Math.min(60, Math.floor(Number(query.get("n"))) || 1)) : null;
+
+const board = buildBoard();
+const iso = makeIso(board.iso);
+const W = board.width, H = board.height;
+const stage = createStage(document.getElementById("stage"), { width: W, height: H });
+const wrap = document.getElementById("wrap");
+const scale = Math.max(1, Number(query.get("scale")) || Math.floor(Math.min(innerWidth / W, 4)));
+stage.canvas.style.width = `${W * scale}px`;
+stage.canvas.style.height = `${H * scale}px`;
+wrap.style.width = `${W * scale}px`;
+wrap.style.height = `${H * scale}px`;
+
+const WHITE = "rgb(254,254,254)";
+const TINT = MONO
+  ? { wood: WHITE, camp: WHITE, landing: WHITE, village: WHITE }
+  : { wood: "#B0763A", camp: "#FFC233", landing: "#7FA6C6", village: "#6FA86E" };
+
+// ------------------------------------------------------------ what to show
+
+const ATTACKS = ["scouts", "swarm", "ram", "knights", "ladder_crew", "archers", "impostor", "catapult"];
+const VISITORS = [...ATTACKS, "villager", "festival"];
+const FAMILY = {
+  gate: ["ram", "knights"],
+  walls: ["scouts", "ladder_crew"],
+  range: ["archers", "catapult"],
+  road: ["villager", "impostor", "festival", "swarm"],
+};
+// the forty of the default view: how many events of each kind, and for a crowd how many bodies of one event
+const MIX = { scouts: 3, ladder_crew: 4, archers: 4, catapult: 3, ram: 3, knights: 3, impostor: 2, villager: 4, swarm: [1, 8], festival: [1, 6] };
+
+/** Event ids by unit: the scenario's own when it can be read, made-up ones otherwise. */
+async function eventIds() {
+  const ids = Object.fromEntries(VISITORS.map((u) => [u, []]));
+  let from = "made-up event ids";
+  try {
+    const res = await fetch("../../scenarios/siege-v1.jsonl");
+    if (!res.ok) throw new Error(String(res.status));
+    for (const line of (await res.text()).split("\n")) {
+      if (!line) continue;
+      const e = JSON.parse(line);
+      const unit = ATTACKS.includes(e.truth) ? e.truth : e.truth === "festival" ? "festival" : "villager";
+      ids[unit].push(e.id);
+    }
+    from = "event ids of scenarios/siege-v1.jsonl";
+  } catch {
+    for (const u of VISITORS) for (let k = 0; k < 12; k++) ids[u].push(`${u}-${k}`);
+  }
+  return { ids, from };
+}
+
+/** [{unit, id, body}] for one territory. */
+function sample(ids, index) {
+  const out = [];
+  const add = (unit, events, bodies) => {
+    for (const id of ids[unit].slice(0, events)) {
+      if (bodies) for (let body = 0; body < bodies; body++) out.push({ unit, id, body });
+      else out.push({ unit, id });
+    }
+  };
+  const family = (units, n) => {
+    for (const u of units) {
+      if (u === "swarm") add(u, 1, 14);
+      else if (u === "festival") add(u, 1, 12);
+      else add(u, n);
+    }
+  };
+  if (SHOW === "none") return out;
+  if (SHOW === "split") family(Object.values(FAMILY)[index], N || (index === 3 ? 7 : 20));
+  else if (FAMILY[SHOW]) family(FAMILY[SHOW], N || 20);
+  else if (VISITORS.includes(SHOW)) {
+    if (SHOW === "swarm" || SHOW === "festival") add(SHOW, N || 3, 14);
+    else add(SHOW, N || 40);
+  } else for (const [u, n] of Object.entries(MIX)) Array.isArray(n) ? add(u, n[0], n[1]) : add(u, n);
+  return out;
+}
+
+// --------------------------------------------------------------- hard pixels
+
+function line(ctx, a, b, colour, on = 1, off = 0) {
+  let x0 = Math.round(a[0]), y0 = Math.round(a[1]);
+  const x1 = Math.round(b[0]), y1 = Math.round(b[1]);
+  const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy, k = 0;
+  ctx.fillStyle = colour;
+  for (;;) {
+    if (k % (on + off) < on) ctx.fillRect(x0, y0, 1, 1);
+    k++;
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+}
+function path(ctx, pts, colour, on = 1, off = 0, closed = false) {
+  for (let k = 1; k < pts.length; k++) line(ctx, pts[k - 1], pts[k], colour, on, off);
+  if (closed) line(ctx, pts[pts.length - 1], pts[0], colour, on, off);
+}
+const S = (p, z = 0) => iso.toScreen(p.x, p.y, z);
+const quad = (r, z = 0) => [S({ x: r.x0, y: r.y0 }, z), S({ x: r.x1, y: r.y0 }, z), S({ x: r.x1, y: r.y1 }, z), S({ x: r.x0, y: r.y1 }, z)];
+function cross(ctx, p, r, colour) {
+  const [x, y] = S(p).map(Math.round);
+  ctx.fillStyle = colour;
+  ctx.fillRect(x - r, y, 2 * r + 1, 1);
+  ctx.fillRect(x, y - r, 1, 2 * r + 1);
+}
+function ringMark(ctx, p, colour) {
+  const [x, y] = S(p).map(Math.round);
+  ctx.fillStyle = colour;
+  ctx.fillRect(x - 1, y - 2, 3, 1); ctx.fillRect(x - 1, y + 2, 3, 1);
+  ctx.fillRect(x - 2, y - 1, 1, 3); ctx.fillRect(x + 2, y - 1, 1, 3);
+}
+function diamond(ctx, p, colour) {
+  const [x, y] = S(p).map(Math.round);
+  ctx.fillStyle = colour;
+  for (let k = -4; k <= 4; k++) ctx.fillRect(x - 2 * (4 - Math.abs(k)), y + k, 4 * (4 - Math.abs(k)) + 1, 1);
+  ctx.fillStyle = "#000";
+  for (let k = -2; k <= 2; k++) ctx.fillRect(x - 2 * (2 - Math.abs(k)), y + k, 4 * (2 - Math.abs(k)) + 1, 1);
+}
+
+// ------------------------------------------------------------------- labels
+
+const labels = document.getElementById("labels");
+function label(text, sx, sy, cls = "", anchor = "left") {
+  const el = document.createElement("span");
+  el.textContent = text;
+  if (cls) el.className = cls;
+  el.style.top = `${Math.round(sy * scale)}px`;
+  if (anchor === "left") el.style.left = `${Math.round(sx * scale)}px`;
+  else if (anchor === "right") el.style.right = `${Math.round((W - sx) * scale)}px`;
+  else { el.style.left = `${Math.round(sx * scale)}px`; el.style.transform = "translateX(-50%)"; }
+  labels.appendChild(el);
+}
+
+// ------------------------------------------------------------- static layer
+
+function drawPlaces(ctx, t) {
+  const r = t.rect, c = t.castle, f = c.footprint;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(r.sx0, r.sy0, r.sx1 - r.sx0, r.sy1 - r.sy0);
+  ctx.clip();
+
+  // tile corners inside the battlefield, and its edge
+  const b = t.battlefield;
+  ctx.fillStyle = WHITE;
+  for (let x = Math.ceil(b.x0); x <= b.x1; x++) for (let y = Math.ceil(b.y0); y <= b.y1; y++) {
+    if (x > f.x0 && x < f.x1 && y > f.y0 && y < f.y1) continue;
+    const [sx, sy] = iso.toScreen(x, y);
+    ctx.fillRect(Math.round(sx), Math.round(sy), 1, 1);
+  }
+  path(ctx, quad(b), WHITE, 1, 5, true);
+
+  // the moat's outer edge, the walls, the keep's plot
+  const walls = { x0: c.x, y0: c.y, x1: c.x + c.size, y1: c.y + c.size };
+  path(ctx, quad(f), WHITE, 1, 0, true);
+  path(ctx, quad(walls), WHITE, 1, 0, true);
+  path(ctx, quad(c.keep), WHITE, 2, 2, true);
+  // heights: the wall top, a tower on each corner, the keep
+  path(ctx, quad(walls, SCALE.wall), WHITE, 1, 2, true);
+  for (const [x, y] of [[walls.x0, walls.y0], [walls.x1, walls.y0], [walls.x1, walls.y1], [walls.x0, walls.y1]]) {
+    const tower = { x0: x - 0.6, y0: y - 0.6, x1: x + 0.6, y1: y + 0.6 };
+    path(ctx, quad(tower, SCALE.tower), WHITE, 1, 2, true);
+    line(ctx, S({ x, y }), S({ x, y }, SCALE.tower), WHITE, 1, 2);
+  }
+  path(ctx, quad(c.keep, SCALE.keep), WHITE, 1, 1, true);
+  for (const p of [{ x: c.keep.x1, y: c.keep.y0 }, { x: c.keep.x1, y: c.keep.y1 }, { x: c.keep.x0, y: c.keep.y1 }]) line(ctx, S(p), S(p, SCALE.keep), WHITE, 1, 1);
+  // the gate passage and the spot in the court behind it
+  line(ctx, S(c.gate), S(c.gate, SCALE.gate), WHITE);
+  cross(ctx, c.gate, 2, WHITE);
+  cross(ctx, c.court, 1, WHITE);
+
+  // the nameplate's strip
+  const px = t.plate.sx, py = t.plate.sy;
+  path(ctx, [[px, py], [px + PLATE.width - 1, py], [px + PLATE.width - 1, py + PLATE.height - 1], [px, py + PLATE.height - 1]], WHITE, 3, 3, true);
+
+  // road, loop, range, targets
+  path(ctx, t.road.map((p) => S(p)), TINT.village, 4, 3);
+  path(ctx, t.orbit.map((p) => S(p)), WHITE, 1, 3, true);
+  path(ctx, t.range.map((p) => S(p)), WHITE, 1, 7);
+  for (const p of t.range) ringMark(ctx, p, WHITE);
+  for (const p of [...t.targets.swWall, ...t.targets.seWall, t.targets.corner]) cross(ctx, p, 2, WHITE);
+  cross(ctx, t.targets.gate, 4, WHITE);
+
+  // sites: the line visitors come out along, and the site itself
+  for (const s of SITES) {
+    path(ctx, t.spans[s].map((p) => S(p)), TINT[s], 2, 1);
+    diamond(ctx, t.sites[s], TINT[s]);
+  }
+  ctx.restore();
+}
+
+function drawRoutes(ctx, t, list) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(t.rect.sx0, t.rect.sy0, t.rect.sx1 - t.rect.sx0, t.rect.sy1 - t.rect.sy0);
+  ctx.clip();
+  for (const { route } of list) {
+    path(ctx, route.points.map((p) => S(p)), TINT[route.site]);
+    const [ex, ey] = S(route.points.at(-1)).map(Math.round);
+    ctx.fillStyle = WHITE;
+    ctx.fillRect(ex - 1, ey - 1, 3, 3);
+  }
+  ctx.restore();
+}
+
+function placeLabels(t, list) {
+  const r = t.rect;
+  label(`${t.index}  design ${t.castle.design}  plate ${PLATE.width} x ${PLATE.height}`, r.sx0 + 4, r.sy0 + 4, "big");
+  if (SHOW === "split") label(Object.keys(FAMILY)[t.index] + ": " + Object.values(FAMILY)[t.index].join(", "), r.sx0 + 4, r.sy0 + 24, "dim");
+  else if (SHOW !== "mix") label(`${SHOW} x ${list.length}`, r.sx0 + 4, r.sy0 + 24, "dim");
+  const at = (s) => S(t.sites[s]);
+  label("wood", at("wood")[0] - 22, at("wood")[1] - 22, "wood");
+  label("camp", at("camp")[0], at("camp")[1] - 20, "camp", "middle");
+  label("landing", r.sx1 - 3, at("landing")[1] - 22, "landing", "right");
+  label("village", at("village")[0] - 22, at("village")[1] - 24, "village");
+  const k = S({ x: t.castle.keep.x0, y: t.castle.keep.y0 }, SCALE.keep);
+  label("keep 95", k[0], k[1] - 6, "dim", "middle");
+  const g = S(t.targets.gate);
+  label("gate", g[0] - 30, g[1] + 2, "dim");
+  const o = S(t.range[4]);
+  label("range", o[0], o[1] + 5, "dim", "middle");
+}
+
+// --------------------------------------------------------------------- run
+
+const SPEED = { scouts: 3.2, knights: 2.8, swarm: 1.7, festival: 1.1, ram: 0.9, catapult: 0.8, ladder_crew: 1.2, archers: 1.4, impostor: 1.2, villager: 1.2 };
+
+const { ids, from } = await eventIds();
+const base = document.createElement("canvas");
+base.width = W;
+base.height = H;
+const bctx = base.getContext("2d");
+bctx.fillStyle = "#000";
+bctx.fillRect(0, 0, W, H);
+const lists = board.territories.map((t) => sample(ids, t.index).map((e) => ({ ...e, route: routeFor(board, t.index, e.unit, e.id, e.body), seed: seedOf(`${e.unit}|${e.id}|${e.body ?? ""}`) })));
+for (const t of board.territories) drawPlaces(bctx, t);
+for (const t of board.territories) drawRoutes(bctx, t, lists[t.index]);
+// borders between territories, on top
+line(bctx, [W / 2, 0], [W / 2, H - 1], WHITE, 2, 4);
+line(bctx, [0, H / 2], [W - 1, H / 2], WHITE, 2, 4);
+for (const t of board.territories) placeLabels(t, lists[t.index]);
+
+function frame(time) {
+  const ctx = stage.ctx;
+  ctx.drawImage(base, 0, 0);
+  if (FIGURES) {
+    const bodies = [];
+    for (const list of lists) for (const e of list) {
+      // a crowd's stand-in sprite is a knot of three: draw one knot for every third body
+      if (e.body !== undefined && e.body % 3 !== 0) continue;
+      const laps = (time * SPEED[e.unit]) / e.route.length + rand(e.seed, 7);
+      const s = Math.min(1, (laps % 1) * 1.15);
+      const p = pointOnRoute(e.route, s);
+      const [sx, sy] = iso.toScreen(p.x, p.y);
+      bodies.push({ sx, sy, unit: e.unit, dir: p.dx - p.dy >= 0 ? 1 : -1, t: time + rand(e.seed, 8) });
+    }
+    bodies.sort((a, b) => a.sy - b.sy);
+    // the kit's view takes the kit's sprites: style c's colours would dither to pink, and nobody has been called out
+    const draw = MONO ? drawUnit : drawFigure;
+    for (const b of bodies) draw(ctx, b.sx, b.sy, b.unit, { t: s0(b.t), dir: b.dir });
+  }
+  if (MONO) stage.present();
+  else presentColour(ctx, W, H);
+}
+function s0(t) { return t < 0 ? 0 : t; }
+
+// the same routes in all four territories? say so
+const same = lists.every((list) => list.length === lists[0].length && list.every((e, k) => e.route.site === lists[0][k].route.site && e.route.target === lists[0][k].route.target && Math.abs(e.route.length - lists[0][k].route.length) < 1e-9));
+const tally = {};
+for (const e of lists[0]) {
+  const row = (tally[e.unit] ||= { n: 0, wood: 0, camp: 0, landing: 0, village: 0, min: Infinity, max: 0 });
+  row.n++;
+  row[e.route.site]++;
+  row.min = Math.min(row.min, e.route.length);
+  row.max = Math.max(row.max, e.route.length);
+}
+if (SHOW !== "split" && lists[0].length) {
+  document.getElementById("count").innerHTML = "<tr><th>routes in a territory</th><th>n</th>" + SITES.map((s) => `<th>${s}</th>`).join("") + "<th>tiles</th></tr>"
+    + Object.entries(tally).map(([u, r]) => `<tr><td>${u}</td><td>${r.n}</td>${SITES.map((s) => `<td>${r[s] || ""}</td>`).join("")}<td>${r.min.toFixed(1)} to ${r.max.toFixed(1)}</td></tr>`).join("");
+}
+
+const views = ["mix", "split", "gate", "walls", "range", "road", ...VISITORS, "none"];
+const link = (name, params, on) => {
+  const q = new URLSearchParams(location.search);
+  for (const [k, v] of Object.entries(params)) v === null ? q.delete(k) : q.set(k, v);
+  return `<a class="${on ? "on" : ""}" href="?${q}">${name}</a>`;
+};
+document.getElementById("switches").innerHTML = "show " + views.map((v) => link(v, { show: v === "mix" ? null : v, n: null }, v === SHOW)).join("")
+  + " &nbsp; figures " + link("on", { figures: null }, FIGURES) + link("off", { figures: "0" }, !FIGURES)
+  + " &nbsp; time " + link("live", { t: null }, FIXED_T === null) + link("t=3", { t: "3" }, FIXED_T === 3)
+  + " &nbsp; colour " + link("c", { mono: null }, !MONO) + link("kit", { mono: "1" }, MONO);
+
+let spent = 0, frames = 0;
+const foot = document.getElementById("foot");
+const note = () => `${from} · ${lists.reduce((n, l) => n + l.length, 0)} routes on the stage · ${same || SHOW === "split" ? (SHOW === "split" ? "one family per territory" : "all four territories agree") : "TERRITORIES DIFFER"} · tile ${2 * board.iso.half} x ${board.iso.half} px · castle ${board.territories[0].castle.size} tiles a side · 1 stage pixel = ${scale} x ${scale} on screen`;
+if (FIXED_T !== null) {
+  frame(FIXED_T);
+  foot.textContent = note();
+} else {
+  const t0 = performance.now();
+  const tick = (now) => {
+    const a = performance.now();
+    frame((now - t0) / 1000);
+    spent += performance.now() - a;
+    if (++frames % 30 === 0) { foot.textContent = `${note()} · ${(spent / 30).toFixed(1)} ms a frame`; spent = 0; }
+    requestAnimationFrame(tick);
+  };
+  frame(0);
+  foot.textContent = note();
+  requestAnimationFrame(tick);
+}
+document.body.dataset.ready = "1";
+</script>
+</body>
+</html>

@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Siege castles</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; background: #000; color: #fff; font: 12px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  canvas { display: block; image-rendering: pixelated; }
+  #wrap { position: relative; margin: 0 auto; }
+  #wrap span { position: absolute; padding: 0 4px; background: #fff; color: #000; font-size: 11px; line-height: 16px; letter-spacing: 0.05em; text-transform: uppercase; }
+  .notes { max-width: 1880px; margin: 0 auto; padding: 14px 20px 6px; }
+  .notes h1 { font-size: 14px; font-weight: 600; margin: 0 0 8px; letter-spacing: 0.06em; text-transform: uppercase; }
+  .notes h2 { font-size: 12px; font-weight: 600; margin: 22px 0 6px; letter-spacing: 0.06em; text-transform: uppercase; }
+  .notes p { margin: 0 0 8px; max-width: 150ch; color: #cfcfcf; }
+  .notes a { color: #fff; margin-right: 12px; text-underline-offset: 3px; }
+  .notes a.on { background: #fff; color: #000; text-decoration: none; padding: 0 4px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; max-width: 1880px; margin: 0 auto; padding: 0 20px; }
+  figure { margin: 0; border: 1px solid #333; }
+  figcaption { padding: 3px 6px; border-top: 1px solid #333; color: #cfcfcf; }
+  figcaption b { color: #000; background: #fff; padding: 0 4px; font-weight: 600; margin-right: 6px; }
+  #bench { color: #fff; white-space: pre; }
+</style>
+</head>
+<body>
+<!--
+  The four castles of siege/src/castles.js, through the kit's stage (flat
+  greys, one ordered-dither pass, whole-number upscale).
+
+    /siege/lab/castles.html              the board with all four, then every state of design a
+    /siege/lab/castles.html?design=b     the states of another design (a, b, c, d or all)
+    /siege/lab/castles.html?t=3          draw the moment t = 3 s once and stop
+    /siege/lab/castles.html?bench=1      time four castles, their moats and the dither on 960 x 540
+    /siege/lab/castles.html?scale=1      stage pixels per screen pixel (default 2)
+    /siege/lab/castles.html?figures=0    no stand-in figures on the board
+    /siege/lab/castles.html?solo=c&s={"wallHp":0.5}&scale=4   one castle in one state, large (s is the state as JSON; add &with=gate|walls for stand-ins)
+
+  The figures are the kit's small stand-ins (units.js); the box by each gate
+  is a foot soldier at the size the new figures will have (28 px).
+-->
+<div class="notes">
+  <h1>The siege / castles</h1>
+  <p id="switches"></p>
+  <p>Four lookouts, four castles: <b>a</b> square fort, <b>b</b> round towers, <b>c</b> hall and barbican, <b>d</b> stepped citadel. Same footprint, same curtain wall, same heights; each its own outline. The lamps show idle, looking, alarm and dark. The dotted box at each gate is a 28 px foot soldier.</p>
+  <p id="bench"></p>
+</div>
+<div id="wrap"><canvas id="board"></canvas></div>
+<div id="states"></div>
+<div class="notes"><p id="foot"></p></div>
+<script type="module">
+import { createStage } from "../src/draw.js";
+import { makeIso } from "../src/iso.js";
+import { buildBoard, SCALE, PLATE } from "../src/board.js";
+import { drawUnit } from "../src/units.js";
+import { drawCastle, castleLayout, drawMoat, castleStats, DESIGNS } from "../src/castles.js";
+
+const query = new URLSearchParams(location.search);
+const FIXED_T = query.has("t") ? Number(query.get("t")) || 0 : null;
+const BENCH = query.get("bench") === "1";
+const FIGURES = query.get("figures") !== "0";
+const DESIGN = query.get("design") || "a";
+const scale = Math.max(1, Math.min(4, Math.floor(Number(query.get("scale")) || 2)));
+
+const board = buildBoard();
+const iso = makeIso(board.iso);
+const W = board.width, H = board.height;
+const WHITE = "rgb(255,255,255)";
+
+function show(stage) {
+  stage.canvas.style.width = `${stage.width * scale}px`;
+  stage.canvas.style.height = `${stage.height * scale}px`;
+}
+function paint(ctx, view, castle, state, t, extra) {
+  drawMoat(ctx, view, castle, t);
+  const items = drawCastle(ctx, view, castle, state, t);
+  if (extra) extra(items);
+  items.sort((a, b) => a.key - b.key);
+  for (const it of items) it.draw(ctx);
+}
+/** Stand-in figures at the places the layout names, as sortable items. */
+function standIns(view, castle, t, which) {
+  const L = castleLayout(castle), out = [];
+  const put = (unit, p, z = 0, key = p.x + p.y, dir = 1) => out.push({ key: p.key ?? key, draw: (ctx) => { const [sx, sy] = view.toScreen(p.x, p.y, z); drawUnit(ctx, sx, sy, unit, { t, dir }); } });
+  put("king", L.king, L.king.z);
+  if (which === "gate") {
+    put("gatekeeper", { x: L.outside.x - 0.5, y: L.outside.y - 0.2 });
+    put("villager", { x: L.outside.x + 0.1, y: L.outside.y + 0.5 }, 0, undefined, 1);
+    put("knights", { x: L.outside.x + 0.3, y: L.outside.y + 1.6 });
+    // a foot soldier of the size to come: 12 x 28
+    out.push({ key: L.outside.x + L.outside.y + 2, draw: (ctx) => {
+      const [sx, sy] = view.toScreen(L.outside.x - 1.6, L.outside.y + 0.6).map(Math.round);
+      ctx.fillStyle = WHITE;
+      for (let k = 0; k < SCALE.soldier; k += 2) { ctx.fillRect(sx - 6, sy - k, 1, 1); ctx.fillRect(sx + 5, sy - k, 1, 1); }
+      for (let k = -6; k < 6; k += 2) { ctx.fillRect(sx + k, sy, 1, 1); ctx.fillRect(sx + k, sy - SCALE.soldier, 1, 1); }
+    } });
+  }
+  if (which === "walls") {
+    for (const p of [...L.wallWalk.sw, ...L.wallWalk.se]) put("def_archers", p, p.z);
+    for (const p of L.yards) put("shields", p);
+    put("mason", L.breach);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------ the board view
+
+const LAMP_OF = ["idle", "looking", "alarm", "dark"];
+const top = createStage(document.getElementById("board"), { width: W, height: H });
+show(top);
+const wrap = document.getElementById("wrap");
+wrap.style.width = `${W * scale}px`;
+for (const t of board.territories) {
+  const el = document.createElement("span");
+  el.textContent = `${t.castle.design}  ${DESIGNS[t.castle.design].name}  /  lamp ${LAMP_OF[t.index]}`;
+  el.style.left = `${(t.rect.sx0 + 4) * scale}px`;
+  el.style.top = `${(t.rect.sy0 + 4) * scale}px`;
+  wrap.appendChild(el);
+}
+function drawBoard(time) {
+  if (wrap.style.display === "none") return;
+  const ctx = top.ctx;
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, W, H);
+  for (const t of board.territories) {
+    paint(ctx, iso, t.castle, { lamp: LAMP_OF[t.index] }, time, FIGURES ? (items) => items.push(...standIns(iso, t.castle, time, "gate")) : null);
+    // the strip the nameplate hangs in
+    ctx.fillStyle = WHITE;
+    for (let x = 0; x < PLATE.width; x += 4) ctx.fillRect(t.rect.sx0 + x, t.rect.sy0 + PLATE.height, 1, 1);
+    for (let y = 0; y < PLATE.height; y += 4) ctx.fillRect(t.rect.sx0 + PLATE.width, t.rect.sy0 + y, 1, 1);
+  }
+  top.present();
+}
+
+// --------------------------------------------------------------- state panels
+
+const CROP = { x: 96, y: 0, w: 288, h: 206 };
+const panels = [];
+function section(title, text) {
+  const head = document.createElement("div");
+  head.className = "notes";
+  head.innerHTML = `<h2>${title}</h2>${text ? `<p>${text}</p>` : ""}`;
+  const row = document.createElement("div");
+  row.className = "row";
+  document.getElementById("states").append(head, row);
+  return row;
+}
+function panel(row, design, label, state, extras) {
+  const fig = document.createElement("figure"), canvas = document.createElement("canvas"), cap = document.createElement("figcaption");
+  cap.innerHTML = `<b>${design}</b>${label}`;
+  fig.append(canvas, cap);
+  row.appendChild(fig);
+  const stage = createStage(canvas, { width: CROP.w, height: CROP.h });
+  show(stage);
+  const view = makeIso({ ...board.iso, ox: board.iso.ox - CROP.x, oy: board.iso.oy - CROP.y });
+  // every panel has its own castle object, so each keeps its own baked stone
+  const castle = { ...board.territories[0].castle, design };
+  panels.push({ stage, view, castle, state, extras });
+}
+let turn = 0;
+function drawPanels(time, all = true) {
+  // live, with many panels on the page, each frame redraws a share of them in turn
+  const share = all ? 1 : Math.max(1, Math.ceil(panels.length / 16));
+  turn = (turn + 1) % share;
+  for (let k = turn; k < panels.length; k += share) {
+    const p = panels[k];
+    const ctx = p.stage.ctx;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, CROP.w, CROP.h);
+    const state = typeof p.state === "function" ? p.state(time) : p.state;
+    paint(ctx, p.view, p.castle, state, time, p.extras ? (items) => items.push(...standIns(p.view, p.castle, time, p.extras)) : null);
+    p.stage.present();
+  }
+}
+const designs = DESIGN === "all" ? Object.keys(DESIGNS) : [DESIGNS[DESIGN] ? DESIGN : "a"];
+const SOLO = DESIGNS[query.get("solo")] ? query.get("solo") : null;
+if (SOLO) {
+  let state = {};
+  try { state = JSON.parse(query.get("s") || "{}"); } catch { state = {}; }
+  wrap.style.display = "none";
+  panel(section(`${SOLO} / ${DESIGNS[SOLO].name}`, JSON.stringify(state)), SOLO, "solo", state, query.get("with"));
+} else if (!BENCH) {
+  for (const d of designs) {
+    let row = section(`${d} / ${DESIGNS[d].name} / walls`, "Battlements off and cracks, a breach with its rubble fan, stubs; the two faces the camera sees go first. Towers lose their tops, then fall to stumps. Then the castle is out.");
+    for (const hp of [1, 0.75, 0.5, 0.25]) panel(row, d, `wallHp ${hp}`, { wallHp: hp });
+    panel(row, d, "dead", { alive: false });
+    row = section(`${d} / king`, "The pennant on the keep shortens, hangs at half-mast, then the mast snaps.");
+    for (const hp of [1, 0.66, 0.33, 0.1]) panel(row, d, `kingHp ${hp}`, { kingHp: hp }, "king");
+    row = section(`${d} / lamp`, "Idle: an unlit ring. Looking: dots tick round it. Alarm: pink. Dark: the ring broken.");
+    for (const lamp of LAMP_OF) panel(row, d, lamp, { lamp });
+    row = section(`${d} / orders`, "Portcullis down; the mason and his scaffold at the worst breach; ladders up on both faces; a hit every four seconds (shake, dust, and fire at the fresh breach); defenders standing where the layout says.");
+    panel(row, d, "portcullis down", { portcullis: true });
+    panel(row, d, "repair, wallHp 0.6", { wallHp: 0.6, repair: true });
+    panel(row, d, "ladders", { ladders: [{ face: "sw", slot: 0 }, { face: "sw", slot: 2 }, { face: "se", slot: 1 }, { face: "se", slot: 3 }, { face: "se", slot: 4 }] });
+    panel(row, d, "hit, wallHp 0.7", (time) => ({ wallHp: 0.7, hitAt: FIXED_T !== null ? time - 0.25 : Math.floor(time / 4) * 4 }));
+    panel(row, d, "stand-ins on walk, yards, breach", { wallHp: 0.45 }, "walls");
+  }
+}
+
+// ---------------------------------------------------------------------- run
+
+const link = (name, params, on) => {
+  const q = new URLSearchParams(location.search);
+  for (const [k, v] of Object.entries(params)) v === null ? q.delete(k) : q.set(k, v);
+  return `<a class="${on ? "on" : ""}" href="?${q}">${name}</a>`;
+};
+document.getElementById("switches").innerHTML = "states of " + ["a", "b", "c", "d", "all"].map((d) => link(d, { design: d === "a" ? null : d, bench: null }, d === DESIGN)).join("")
+  + " &nbsp; time " + link("live", { t: null }, FIXED_T === null) + link("t=3", { t: "3" }, FIXED_T === 3)
+  + " &nbsp; " + link("bench", { bench: "1", t: null }, BENCH);
+
+const foot = document.getElementById("foot");
+if (BENCH) {
+  // four castles, their moats and the dither, on the full stage; damage steps change now and then as in a show
+  const out = document.getElementById("bench");
+  const ctx = top.ctx;
+  const stateAt = (k, i) => ({ wallHp: 1 - (((k >> 6) + i) % 5) * 0.2, kingHp: 1 - (((k >> 7) + i) % 4) * 0.25, lamp: LAMP_OF[(i + (k >> 5)) % 4], portcullis: (k >> 6) % 2 === 1, hitAt: (k >> 6) * 64 / 60, ladders: [{ face: "se", slot: i }] });
+  const frameAt = (k, dither) => {
+    const time = k / 60;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, W, H);
+    for (const t of board.territories) paint(ctx, iso, t.castle, stateAt(k, t.index), time);
+    if (dither) top.present();
+  };
+  for (let k = 0; k < 640; k++) frameAt(k, k % 16 === 0); // warm up: bake every step once
+  const N = 600;
+  const run = (dither) => {
+    const a = performance.now();
+    for (let k = 0; k < N; k++) frameAt(k, dither);
+    return (performance.now() - a) / N;
+  };
+  const both = run(true), only = run(false);
+  let items = 0;
+  for (const t of board.territories) items += drawCastle(ctx, iso, t.castle, stateAt(0, t.index), 0).length;
+  out.textContent = `bench  ${both.toFixed(2)} ms a frame for four castles, four moats and the dither on ${W} x ${H}\n       ${only.toFixed(2)} ms without the dither   ${items} items a frame   ${castleStats.builds} models built, ${castleStats.bakes} images baked`;
+  frameAt(0, true);
+} else if (FIXED_T !== null) {
+  drawBoard(FIXED_T);
+  drawPanels(FIXED_T);
+  foot.textContent = `t = ${FIXED_T} s, held · ${castleStats.builds} models built, ${castleStats.bakes} images baked`;
+} else {
+  const t0 = performance.now();
+  let spent = 0, frames = 0;
+  const tick = (now) => {
+    const time = Math.max(0, (now - t0) / 1000);
+    const a = performance.now();
+    drawBoard(time);
+    spent += performance.now() - a;
+    drawPanels(time, false);
+    if (++frames % 30 === 0) { foot.textContent = `board: ${(spent / 30).toFixed(1)} ms a frame · ${castleStats.builds} models built, ${castleStats.bakes} images baked`; spent = 0; }
+    requestAnimationFrame(tick);
+  };
+  drawBoard(0);
+  drawPanels(0);
+  requestAnimationFrame(tick);
+}
+document.body.dataset.ready = "1";
+</script>
+</body>
+</html>

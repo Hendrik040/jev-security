@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Siege world</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; background: #000; color: #fff; font: 12px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  #wrap { position: relative; margin: 0 auto; overflow: hidden; }
+  #stage { display: block; image-rendering: pixelated; }
+  #plates { position: absolute; inset: 0; pointer-events: none; }
+  #plates span { position: absolute; box-sizing: border-box; border: 1px dashed #666; color: #888; padding: 2px 5px; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; }
+  .notes { max-width: 1880px; margin: 0 auto; padding: 14px 20px 40px; }
+  .notes h1 { font-size: 14px; font-weight: 600; margin: 0 0 8px; letter-spacing: 0.06em; text-transform: uppercase; }
+  .notes p { margin: 0 0 8px; max-width: 150ch; color: #cfcfcf; }
+  .notes a { color: #fff; margin-right: 12px; text-underline-offset: 3px; }
+  .notes a.on { background: #fff; color: #000; text-decoration: none; padding: 0 4px; }
+  #err { color: #fff; background: #600; white-space: pre-wrap; }
+  #err:empty { display: none; }
+</style>
+</head>
+<body>
+<!--
+  The world alone: siege/src/world.js on the kit's stage (960 x 540, shown at
+  2x), with the castles' footprints and a few routes as faint outlines so one
+  can see that the land keeps out of their way.
+
+    /siege/lab/world.html               animated
+    /siege/lab/world.html?t=12          draw the moment t = 12 s once and stop
+    /siege/lab/world.html?bench=1       average ms per frame over 300 frames, written into #bench
+    /siege/lab/world.html?routes=0      no outlines at all (40 = that many routes per territory)
+    /siege/lab/world.html?ghost=1       dotted boxes as tall as walls (34), towers (56) and keep (95)
+    /siege/lab/world.html?figures=1     stand-in figures walking the routes (siege/src/figures.js, true size)
+    /siege/lab/world.html?castles=1     the four castles of siege/src/castles.js on their footprints, undamaged
+    /siege/lab/world.html?plates=0      hide the nameplate strips
+    /siege/lab/world.html?scale=1       stage pixels per screen pixel (default 2)
+    /siege/lab/world.html?scale=4&pan=440,100   look closer: the stage pixel that goes in the top-left corner
+-->
+<div id="wrap"><canvas id="stage"></canvas><div id="plates"></div></div>
+<div class="notes">
+  <h1>The siege / world</h1>
+  <p id="switches"></p>
+  <p id="bench"></p>
+  <p id="foot"></p>
+  <p id="err"></p>
+</div>
+<script type="module">
+const err = document.getElementById("err");
+addEventListener("error", (e) => { err.textContent += `${e.message} (${e.filename}:${e.lineno})\n`; });
+addEventListener("unhandledrejection", (e) => { err.textContent += `${e.reason && e.reason.stack || e.reason}\n`; });
+
+const { createStage } = await import("../src/draw.js");
+const { makeIso, depthKey } = await import("../src/iso.js");
+const { buildBoard, routeFor, pointOnRoute, seedOf, rand, SCALE, PLATE } = await import("../src/board.js");
+const { createWorld } = await import("../src/world.js");
+
+const query = new URLSearchParams(location.search);
+const FIXED_T = query.has("t") ? Number(query.get("t")) || 0 : null;
+const BENCH = query.get("bench") === "1";
+const ROUTES = query.has("routes") ? Math.max(0, Math.floor(Number(query.get("routes"))) || 0) : 14;
+const GHOST = query.get("ghost") === "1";
+const FIGURES = query.get("figures") === "1";
+const CASTLES = query.get("castles") === "1";
+const PLATES = query.get("plates") !== "0";
+const SCALE_UP = Math.max(1, Math.floor(Number(query.get("scale"))) || 2);
+
+const board = buildBoard();
+const iso = makeIso(board.iso);
+const W = board.width, H = board.height;
+const stage = createStage(document.getElementById("stage"), { width: W, height: H });
+const wrap = document.getElementById("wrap");
+for (const el of [stage.canvas, wrap]) { el.style.width = `${W * SCALE_UP}px`; el.style.height = `${H * SCALE_UP}px`; }
+if (query.has("pan")) {
+  const [px, py] = query.get("pan").split(",").map(Number);
+  wrap.style.margin = "0";
+  wrap.style.transform = `translate(${-(px || 0) * SCALE_UP}px, ${-(py || 0) * SCALE_UP}px)`;
+}
+
+// ---------------------------------------------------- the show's visitors
+
+const ATTACKS = ["scouts", "swarm", "ram", "knights", "ladder_crew", "archers", "impostor", "catapult"];
+const VISITORS = [...ATTACKS, "villager", "festival"];
+let events = [], from = "made-up event ids";
+try {
+  const res = await fetch("../../scenarios/siege-v1.jsonl");
+  if (!res.ok) throw new Error(String(res.status));
+  for (const line of (await res.text()).split("\n")) {
+    if (!line) continue;
+    const e = JSON.parse(line);
+    events.push({ unit: ATTACKS.includes(e.truth) ? e.truth : e.truth === "festival" ? "festival" : "villager", id: e.id, bodies: 16 });
+  }
+  from = "event ids of scenarios/siege-v1.jsonl";
+} catch {
+  events = VISITORS.flatMap((unit) => Array.from({ length: 8 }, (_, k) => ({ unit, id: `${unit}-${k}`, bodies: 16 })));
+}
+
+const t0 = performance.now();
+const world = createWorld(board, { keepClear: events });
+const baked = performance.now() - t0;
+
+// a few routes to outline: some of every kind, crowds with a handful of bodies
+const sample = [];
+{
+  const per = {};
+  for (const e of events) {
+    const n = (per[e.unit] = (per[e.unit] || 0) + 1);
+    const crowd = e.unit === "swarm" || e.unit === "festival";
+    if (n > (crowd ? 1 : 2) || sample.length >= ROUTES + 12) continue;
+    if (crowd) for (let body = 0; body < 5; body++) sample.push({ unit: e.unit, id: e.id, body });
+    else sample.push({ unit: e.unit, id: e.id });
+  }
+}
+const routes = ROUTES ? board.territories.map((t) => sample.map((e) => ({ ...e, route: routeFor(board, t.index, e.unit, e.id, e.body), seed: seedOf(`${e.unit}|${e.id}|${e.body ?? ""}`) }))) : [[], [], [], []];
+
+// ---------------------------------------------------------- faint outlines
+
+const FAINT = "rgb(254,254,254)";
+function dotted(ctx, a, b, on, off) {
+  let x0 = Math.round(a[0]), y0 = Math.round(a[1]);
+  const x1 = Math.round(b[0]), y1 = Math.round(b[1]);
+  const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let e = dx + dy, k = 0;
+  for (;;) {
+    if (k % (on + off) < on) ctx.fillRect(x0, y0, 1, 1);
+    k++;
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * e;
+    if (e2 >= dy) { e += dy; x0 += sx; }
+    if (e2 <= dx) { e += dx; y0 += sy; }
+  }
+}
+const S = (x, y, z = 0) => iso.toScreen(x, y, z);
+function ring(ctx, r, z, on, off) {
+  const q = [S(r.x0, r.y0, z), S(r.x1, r.y0, z), S(r.x1, r.y1, z), S(r.x0, r.y1, z)];
+  for (let k = 0; k < 4; k++) dotted(ctx, q[k], q[(k + 1) % 4], on, off);
+}
+const outlines = document.createElement("canvas");
+outlines.width = W;
+outlines.height = H;
+{
+  const ctx = outlines.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = FAINT;
+  for (const t of board.territories) {
+    const c = t.castle, walls = { x0: c.x, y0: c.y, x1: c.x + c.size, y1: c.y + c.size };
+    if (ROUTES) {
+      ring(ctx, c.footprint, 0, 1, 2);
+      ring(ctx, walls, 0, 1, 4);
+      for (const { route } of routes[t.index]) {
+        const pts = route.points;
+        for (let k = 1; k < pts.length; k++) if (k % 2) dotted(ctx, S(pts[k - 1].x, pts[k - 1].y), S(pts[k].x, pts[k].y), 1, 6);
+      }
+    }
+    if (GHOST) {
+      ring(ctx, walls, SCALE.wall, 1, 2);
+      for (const [x, y] of [[walls.x0, walls.y0], [walls.x1, walls.y0], [walls.x1, walls.y1], [walls.x0, walls.y1]]) {
+        ring(ctx, { x0: x - 0.6, y0: y - 0.6, x1: x + 0.6, y1: y + 0.6 }, SCALE.tower, 1, 2);
+        dotted(ctx, S(x, y), S(x, y, SCALE.tower), 1, 2);
+      }
+      ring(ctx, c.keep, SCALE.keep, 1, 1);
+      for (const [x, y] of [[c.keep.x1, c.keep.y0], [c.keep.x1, c.keep.y1], [c.keep.x0, c.keep.y1]]) dotted(ctx, S(x, y), S(x, y, SCALE.keep), 1, 1);
+    }
+  }
+}
+
+if (PLATES) {
+  const plates = document.getElementById("plates");
+  for (const t of board.territories) {
+    const el = document.createElement("span");
+    el.textContent = `nameplate ${t.index}`;
+    el.style.left = `${t.plate.sx * SCALE_UP}px`;
+    el.style.top = `${t.plate.sy * SCALE_UP}px`;
+    el.style.width = `${PLATE.width * SCALE_UP}px`;
+    el.style.height = `${PLATE.height * SCALE_UP}px`;
+    plates.appendChild(el);
+  }
+}
+
+// ------------------------------------------------------------------ figures
+
+let drawFigure = null, present = () => stage.present();
+if (FIGURES) {
+  try {
+    const mod = await import("../src/figures.js");
+    drawFigure = (ctx, sx, sy, unit, o) => mod.drawFigure(ctx, sx, sy, unit, o);
+    present = () => mod.present(stage.ctx, W, H);
+  } catch {
+    const mod = await import("../src/units.js");
+    drawFigure = (ctx, sx, sy, unit, o) => mod.drawUnit(ctx, sx, sy, unit, o);
+  }
+}
+let castles = null;
+if (CASTLES) {
+  try { castles = await import("../src/castles.js"); } catch (e) { err.textContent += `no castles: ${e.message}\n`; }
+}
+const CASTLE_STATE = { wallHp: 1, kingHp: 1, alive: true, lamp: "idle" };
+
+const SPEED = { scouts: 3.2, knights: 2.8, swarm: 1.7, festival: 1.1, ram: 0.9, catapult: 0.8, ladder_crew: 1.2, archers: 1.4, impostor: 1.2, villager: 1.2 };
+
+// -------------------------------------------------------------------- frame
+
+const all = [];
+function frame(t) {
+  const ctx = stage.ctx;
+  world.drawGround(ctx, t);
+  if (castles) for (const tr of board.territories) castles.drawMoat(ctx, iso, tr.castle, t);
+  if (ROUTES || GHOST) ctx.drawImage(outlines, 0, 0);
+  all.length = 0;
+  for (const item of world.items(t)) all.push(item);
+  if (castles) for (const tr of board.territories) for (const piece of castles.drawCastle(ctx, iso, tr.castle, CASTLE_STATE, t)) all.push(piece);
+  if (drawFigure) {
+    for (const list of routes) for (const e of list) {
+      const laps = (t * SPEED[e.unit]) / e.route.length + rand(e.seed, 7);
+      const p = pointOnRoute(e.route, Math.min(1, (laps % 1) * 1.15));
+      const [sx, sy] = iso.toScreen(p.x, p.y);
+      const dir = p.dx - p.dy >= 0 ? 1 : -1, unit = e.unit, tt = t + rand(e.seed, 8);
+      all.push({ key: depthKey(p.x, p.y), draw: (c) => drawFigure(c, Math.round(sx), Math.round(sy), unit, { t: tt, dir }) });
+    }
+  }
+  all.sort((a, b) => a.key - b.key);
+  for (const item of all) item.draw(ctx);
+  world.drawOver(ctx, t);
+  present();
+}
+
+const link = (name, params, on) => {
+  const q = new URLSearchParams(location.search);
+  for (const [k, v] of Object.entries(params)) v === null ? q.delete(k) : q.set(k, v);
+  return `<a class="${on ? "on" : ""}" href="?${q}">${name}</a>`;
+};
+document.getElementById("switches").innerHTML = "time " + link("live", { t: null, bench: null }, FIXED_T === null && !BENCH) + link("t=12", { t: "12", bench: null }, FIXED_T === 12) + link("bench", { bench: "1", t: null }, BENCH)
+  + " &nbsp; outlines " + link("some", { routes: null }, ROUTES === 14) + link("none", { routes: "0" }, ROUTES === 0) + link("many", { routes: "60" }, ROUTES === 60)
+  + " &nbsp; castle heights " + link("off", { ghost: null }, !GHOST) + link("on", { ghost: "1" }, GHOST)
+  + " &nbsp; figures " + link("off", { figures: null }, !FIGURES) + link("on", { figures: "1" }, FIGURES)
+  + " &nbsp; castles " + link("off", { castles: null }, !CASTLES) + link("on", { castles: "1" }, CASTLES);
+
+const things = world.layout.territories.map((tr) => tr.things.length);
+const foot = document.getElementById("foot");
+const note = `${things.reduce((a, b) => a + b, 0)} standing things (${things.join(" + ")}) · baked in ${baked.toFixed(0)} ms · kept clear of ${events.length} visitors (${from})`
+  + (world.layout.notes.length ? ` · did not fit: ${world.layout.notes.join("; ")}` : "");
+foot.textContent = note;
+
+if (BENCH) {
+  // the frame as a whole, and what the world's own share of it is
+  const ctx = stage.ctx, N = 300;
+  const drawWorld = (t) => {
+    world.drawGround(ctx, t);
+    all.length = 0;
+    for (const item of world.items(t)) all.push(item);
+    all.sort((a, b) => a.key - b.key);
+    for (const item of all) item.draw(ctx);
+    world.drawOver(ctx, t);
+  };
+  for (let k = 0; k < 30; k++) frame(k / 60);
+  let whole = 0, own = 0;
+  for (let k = 0; k < N; k++) { const a = performance.now(); frame(k / 60); whole += performance.now() - a; }
+  for (let k = 0; k < N; k++) { const a = performance.now(); drawWorld(k / 60); own += performance.now() - a; }
+  document.getElementById("bench").textContent = `${(whole / N).toFixed(2)} ms a frame, average of ${N} (the world's own drawing: ${(own / N).toFixed(2)} ms for ground, ${world.items(0).length} items sorted and drawn, smoke and birds; the rest is the dither${castles || drawFigure ? ", the castles and the figures" : ""})`;
+} else if (FIXED_T !== null) {
+  frame(FIXED_T);
+} else {
+  const start = performance.now();
+  let spent = 0, frames = 0;
+  const tick = (now) => {
+    const a = performance.now();
+    frame((now - start) / 1000);
+    spent += performance.now() - a;
+    if (++frames % 30 === 0) { foot.textContent = `${note} · ${(spent / 30).toFixed(1)} ms a frame`; spent = 0; }
+    requestAnimationFrame(tick);
+  };
+  frame(0);
+  requestAnimationFrame(tick);
+}
+document.body.dataset.ready = "1";
+</script>
+</body>
+</html>
