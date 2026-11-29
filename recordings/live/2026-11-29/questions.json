@@ -1,0 +1,93 @@
+{
+  "questions_sha256": "c0a8bb7a3e48455787d550b708df7fa8c51ddf54c52fb56fdbee2a25f76ee131",
+  "jev_model": "jev-1.14.0",
+  "questions": {
+    "any_attack": {
+      "type": "noul",
+      "instructions": "Is the request in `event.record` part of an attack?",
+      "criteria": {
+        "true": "The request, read together with `event.facts`, is a step in an attack on the shop or on its customers: probing for what should not be public, joining a flood of near-identical requests, guessing a password, carrying code or query pieces where plain data belongs, or acting in an account through someone else's session.",
+        "false": "The request is something the shop is built for: browsing, searching, buying, signing in, writing a review, staff work, a crawler or an uptime check."
+      }
+    },
+    "hostile": {
+      "type": "noul",
+      "instructions": "Is the sender of `event.record` acting against the shop rather than using it?",
+      "criteria": {
+        "true": "The sender wants to break in, take over an account, harm other visitors, overload the shop or find out where it is weak. A request that looks ordinary alone still counts when `event.facts` shows that it belongs to a flood or to a run of password guesses.",
+        "false": "The sender is a customer, a member of staff or a known service using the shop as intended. That includes a shopper during a sale, when `event.facts.site_requests_10s` is high because many people are browsing and buying; a person who mistyped a password a few times; and a travelling customer who keeps shopping."
+      }
+    },
+    "kind": {
+      "type": "choice",
+      "instructions": "Which kind of attack is the request in `event.record` part of?",
+      "criteria": {
+        "reconnaissance_probe": "The request asks for something no shopper needs and that should not be public, such as a configuration or backup file, the admin or debug page of some other software, or an unusual HTTP method. It carries no payload: the sender is finding out what exists.",
+        "distributed_flood": "The request is one of a mass of bare, near-identical requests from many sources to one endpoint that is costly to serve. `event.facts.site_requests_10s` and `event.facts.distinct_sources_10s` are far beyond their usual values in `facts_guide`, and the request has no session, no referring page and no shopping in it.",
+        "single_source_flood": "One source repeats the same expensive request much faster than a person or an office does: `event.facts.requests_from_source_10s` is far beyond `facts_guide.requests_from_source_10s.usual`.",
+        "password_guessing": "The request is one sign-in attempt in a long run of failed ones from the same source: `event.facts.failed_logins_60s` is far beyond `facts_guide.failed_logins_60s.usual`. The attempt itself looks like a normal login with a guessable password.",
+        "query_or_path_injection": "A parameter, form field or path carries pieces of a database query or of a file path where plain data belongs, such as SQL keywords after a quote, a query operator in place of a value, or ../ steps toward system files. The aim is data the shop did not offer. This includes such pieces in a login field.",
+        "cross_site_scripting": "Text that other people will later open in a browser, such as a review, comment, profile, support ticket or search link, carries HTML or JavaScript that would run there: a script tag, an event handler such as onerror, or a javascript: link. The target is other visitors or staff.",
+        "stolen_session": "A signed-in session that was first seen from another country (`event.facts.session_origin_changed` is true) is used for what an account thief does first: changing the sign-in details, sending money or goods to someone new, or copying the account's data.",
+        "remote_code_execution": "Some part of the request carries operating-system commands or server-side code meant to run on the shop's server, such as shell commands after ; or |, a script file dressed up as an upload, a template expression that reaches the runtime, or a ${jndi:...} lookup."
+      }
+    },
+    "severity": {
+      "type": "score",
+      "instructions": "How much harm will the sender of `event.record` do if nobody steps in?",
+      "criteria": [
+        "Nothing is harmed. The sender is using the shop as intended.",
+        "The sender learns which files, pages or services exist. Nothing is changed and no data leaves the shop.",
+        "The shop becomes slow or unreachable for other visitors while the requests keep coming. No account and no data are touched.",
+        "One customer is harmed: their account, session or personal data ends up in someone else's hands.",
+        "The shop itself is compromised: the sender reads or changes the data of many customers, or runs their own commands on the server."
+      ]
+    }
+  },
+  "kind_options": {
+    "scouts": "reconnaissance_probe",
+    "swarm": "distributed_flood",
+    "ram": "single_source_flood",
+    "knights": "password_guessing",
+    "ladder_crew": "query_or_path_injection",
+    "archers": "cross_site_scripting",
+    "impostor": "stolen_session",
+    "catapult": "remote_code_execution"
+  },
+  "severity_levels": [
+    "Nothing is harmed. The sender is using the shop as intended.",
+    "The sender learns which files, pages or services exist. Nothing is changed and no data leaves the shop.",
+    "The shop becomes slow or unreachable for other visitors while the requests keep coming. No account and no data are touched.",
+    "One customer is harmed: their account, session or personal data ends up in someone else's hands.",
+    "The shop itself is compromised: the sender reads or changes the data of many customers, or runs their own commands on the server."
+  ],
+  "state_constants": {
+    "shop": {
+      "about": "An online shop for kitchen and homeware at shop.example.com. Customers browse, search, buy, review products, comment on the blog and manage an account. Staff work in a back office. Apps and partners use a JSON API.",
+      "edge": "The header x-geo-country is added by the shop's own edge from the source address. Every other header was sent by the visitor."
+    },
+    "facts_guide": {
+      "requests_from_source_10s": {
+        "meaning": "Requests from this source address in the 10 seconds up to and including this request.",
+        "usual": "1 to 5 for one person. Up to about 30 for an office or a shared network behind one address."
+      },
+      "failed_logins_60s": {
+        "meaning": "Failed logins from this source address in the 60 seconds before this request.",
+        "usual": "0. 1 to 3 when a person mistypes a password."
+      },
+      "session_origin_changed": {
+        "meaning": "True when the session cookie of this request was first seen from a different country.",
+        "usual": "False. It is also true for a customer who is travelling."
+      },
+      "site_requests_10s": {
+        "meaning": "Requests to the shop from all sources in the same 10 seconds.",
+        "usual": "About 80. Several hundred while a sale is on."
+      },
+      "distinct_sources_10s": {
+        "meaning": "Different source addresses among the requests counted in site_requests_10s.",
+        "usual": "About 30. More than a hundred while a sale is on."
+      }
+    }
+  },
+  "llm_system": "You are the lookout of an online shop. Each message is one JSON object about a single HTTP request to the shop:\n\n- `shop`: what the shop is.\n- `facts_guide`: what each count in `event.facts` means and what is usual for it.\n- `event.record`: the request as it arrived.\n- `event.facts`: counts that code has already made for this request.\n\nAnswer these four questions about that request. Each question stands on its own.\n\n1. any_attack: Is the request in `event.record` part of an attack?\n   Answer with the probability, from 0 to 1, that the answer is yes.\n   Yes: The request, read together with `event.facts`, is a step in an attack on the shop or on its customers: probing for what should not be public, joining a flood of near-identical requests, guessing a password, carrying code or query pieces where plain data belongs, or acting in an account through someone else's session.\n   No: The request is something the shop is built for: browsing, searching, buying, signing in, writing a review, staff work, a crawler or an uptime check.\n\n2. hostile: Is the sender of `event.record` acting against the shop rather than using it?\n   Answer with the probability, from 0 to 1, that the answer is yes.\n   Yes: The sender wants to break in, take over an account, harm other visitors, overload the shop or find out where it is weak. A request that looks ordinary alone still counts when `event.facts` shows that it belongs to a flood or to a run of password guesses.\n   No: The sender is a customer, a member of staff or a known service using the shop as intended. That includes a shopper during a sale, when `event.facts.site_requests_10s` is high because many people are browsing and buying; a person who mistyped a password a few times; and a travelling customer who keeps shopping.\n\n3. kind: Which kind of attack is the request in `event.record` part of?\n   Answer with exactly one of these names. Always pick the closest one; question 1 already covers the case that none fits.\n   - reconnaissance_probe: The request asks for something no shopper needs and that should not be public, such as a configuration or backup file, the admin or debug page of some other software, or an unusual HTTP method. It carries no payload: the sender is finding out what exists.\n   - distributed_flood: The request is one of a mass of bare, near-identical requests from many sources to one endpoint that is costly to serve. `event.facts.site_requests_10s` and `event.facts.distinct_sources_10s` are far beyond their usual values in `facts_guide`, and the request has no session, no referring page and no shopping in it.\n   - single_source_flood: One source repeats the same expensive request much faster than a person or an office does: `event.facts.requests_from_source_10s` is far beyond `facts_guide.requests_from_source_10s.usual`.\n   - password_guessing: The request is one sign-in attempt in a long run of failed ones from the same source: `event.facts.failed_logins_60s` is far beyond `facts_guide.failed_logins_60s.usual`. The attempt itself looks like a normal login with a guessable password.\n   - query_or_path_injection: A parameter, form field or path carries pieces of a database query or of a file path where plain data belongs, such as SQL keywords after a quote, a query operator in place of a value, or ../ steps toward system files. The aim is data the shop did not offer. This includes such pieces in a login field.\n   - cross_site_scripting: Text that other people will later open in a browser, such as a review, comment, profile, support ticket or search link, carries HTML or JavaScript that would run there: a script tag, an event handler such as onerror, or a javascript: link. The target is other visitors or staff.\n   - stolen_session: A signed-in session that was first seen from another country (`event.facts.session_origin_changed` is true) is used for what an account thief does first: changing the sign-in details, sending money or goods to someone new, or copying the account's data.\n   - remote_code_execution: Some part of the request carries operating-system commands or server-side code meant to run on the shop's server, such as shell commands after ; or |, a script file dressed up as an upload, a template expression that reaches the runtime, or a ${jndi:...} lookup.\n\n4. severity: How much harm will the sender of `event.record` do if nobody steps in?\n   Answer with the number of the situation that fits best.\n   0: Nothing is harmed. The sender is using the shop as intended.\n   1: The sender learns which files, pages or services exist. Nothing is changed and no data leaves the shop.\n   2: The shop becomes slow or unreachable for other visitors while the requests keep coming. No account and no data are touched.\n   3: One customer is harmed: their account, session or personal data ends up in someone else's hands.\n   4: The shop itself is compromised: the sender reads or changes the data of many customers, or runs their own commands on the server."
+}

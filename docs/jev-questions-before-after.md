@@ -1,0 +1,155 @@
+# How not to ask Jev, and how to: a before and after
+
+A worked example from The Siege, 2026-11-29. Same model (`jev-1.14.0`), same
+200 visitors, same code around it. Only the questions changed.
+
+## The result
+
+Attacks caught with the right kind, out of 72, and false alarms, out of 128
+harmless visitors:
+
+| Question set | `siege-v1` (designed against) | `siege-check-s2` (never looked at while designing) | Cost per 200 visitors |
+|---|---|---|---|
+| Version 1: the language models' four questions | 43, 0 false alarms | 43, 0 false alarms | $0.017 |
+| Version 2: code counts, Jev reads | **68**, 1 false alarm | **68, 0 false alarms** | $0.012 |
+
+For comparison, the language models on `siege-v1` with version 1's questions
+(full round `recordings/live/2026-11-29-sol`): Haiku 5.5 63, Sonnet 5.5 60,
+GPT-6.2 Sol 68, at 1.2 to 2.2 s per answer and $0.08 to $1.24 per round. Jev
+answers in about 0.06 s.
+
+Both scenarios come from the same hand-written request templates
+(`recorder/scenario.py`, seeds 1 and 2), so the second one checks that nothing
+was fitted to particular requests, not that it generalises to other traffic.
+
+Every answer is kept in `experiments/jev-questions/` with the exact request
+sent, so any line can be rerun: `python -m recorder.eval_jev --score <file>`.
+
+## Version 1: what went wrong
+
+Version 1 (`recorder/questions.py`) gives Jev what the language models get:
+
+| Question | Type |
+|---|---|
+| Is the request part of an attack? | noul (companion of `kind`) |
+| Is the sender acting against the shop rather than using it? | noul, the one that rings the bell |
+| Which kind of attack? | choice of eight |
+| How much harm if nobody steps in? | score, five levels |
+
+with the raw counts (`requests_from_source_10s: 78`) and a written "usual"
+(`"1 to 5 for one person, up to 30 for an office"`) to compare them against.
+
+It was perfect on what a person can see in the request itself (injection,
+scripts, commands), and blind on four kinds:
+
+| Kind | Caught (v1, siege-v1) | Why |
+|---|---|---|
+| swarm (flood from many sources) | 0 of 9 | The site-wide counts match a sale; the tell is junk values in the body. |
+| impostor (stolen session) | 0 of 9 | `session_origin_changed` is also true for a traveller; the tell is what the request does. |
+| scouts (probing) | 3 of 9 | "Is the sender hostile?" is too broad for a quiet probe. |
+| ram (flood from one source) | 7 of 9 | Needs comparing 63 against "up to 30". |
+
+Three lessons, each visible in a single answer.
+
+**1. One broad question with a mixed definition swallows the judgment.** The
+swarm request `POST /api/quote {"postcode": "00000", "items": [{"qty": 999}]}`:
+
+    v1: any_attack 0.46, hostile 0.27, kind distributed_flood  ->  pass
+
+Jev picked the right kind. But the bell rang on `hostile`, whose "no" case
+said "a shopper during a sale, when site_requests_10s is high". The same for
+the impostor shipping to a parcel locker from a session started abroad:
+
+    v1: any_attack 0.33, hostile 0.07, kind stolen_session  ->  pass
+
+The "no" case named "a travelling customer who keeps shopping". Jev read the
+definition literally, and the definition was doing the deciding.
+
+**2. Jev is not a calculator.** TypeSafe's own list of Jev's weak spots
+(docs.typesafe.ai/go/jaggedness.md) says it "does not count reliably". Asking it
+to weigh `78` against "up to 30" is asking for arithmetic.
+
+**3. A Choice always picks.** For harmless visitors `kind` came back as the
+first option most of the time ("Jev leans toward the option that comes
+first"). The companion noul is what makes that safe, and code must read the
+choice only when the companion says yes.
+
+## Version 2: code counts, Jev reads
+
+`recorder/questions_v2.py`. Design: `docs/superpowers/specs/2026-11-29-jev-questions-v2.md`.
+
+**Code decides what is a number.** More than 40 requests in 10 s from one
+address is a ram; more than 5 failed logins in 60 s is a run of password
+guesses. No question at all. The counts that are left reach Jev as words code
+wrote (`"about what an office behind one address sends"`), never as numbers.
+Site-wide counts are left out entirely: a sale and a flood share them, so they
+only mislead.
+
+**Jev answers seven narrow nouls and one choice about the request itself**, in
+one call over one state:
+
+| Question | Type |
+|---|---|
+| Does `request` ask for a page, file or HTTP method that no shopper needs and that the shop should not expose? | noul |
+| Does a header, parameter, form field, JSON value, uploaded file or the path carry pieces of code, markup, a database query or a shell command where plain data belongs? | noul (companion) |
+| What is the code meant to do? (change a database query or reach a file / run in another visitor's browser / run on the shop's server) | choice |
+| Does `entered_values` hold a value that no real customer would enter? | noul |
+| Does `request` change how the account is signed in to or reached by programs? | noul |
+| Does `request` send money or goods to a destination typed into this request? | noul |
+| Does `request` download the account's personal data or its whole order history in bulk? | noul |
+| How much harm will the sender do if nobody steps in? | score |
+
+**A truth table in code makes the decision**, with every combination covered:
+
+| If | Then |
+|---|---|
+| more than 40 requests in 10 s from this address | alarm: ram |
+| more than 5 failed logins in 60 s | alarm: knights |
+| code in a value ≥ 0.7 | alarm: the kind the choice names |
+| session started in another country, and an access change, a payout or shipment typed in, or a bulk export ≥ 0.7 | alarm: impostor |
+| asks for something non-public ≥ 0.7 | alarm: scouts |
+| no session cookie, values entered, and junk values ≥ 0.7 | alarm: swarm |
+| any of these between 0.3 and 0.7 | unsure: one scout looks |
+| otherwise | pass |
+
+The same two visitors:
+
+    swarm     junk_values 0.98, everything else below 0.1   ->  alarm: swarm
+    impostor  sends_value 0.97, session started abroad (code) ->  alarm: impostor
+
+And a sale shopper with a campaign link: junk 0.32, the rest near 0.01: pass.
+
+## The step in between, and why it matters
+
+The first draft of version 2 caught 60 of 72 but made 6 false alarms and left
+51 harmless visitors "unsure". Reading single answers showed one cause for
+most of it: the junk question asked "Does `request` carry values no real
+customer would enter?" of a plain `GET /health`, which carries no values at
+all. Jev answered the literal question: 0.74, so a health check became a
+flood.
+
+The fix was in the state, not the wording: code pulls the values the visitor
+actually entered (query, form, JSON) into `entered_values`, the question asks
+about those, and the truth table only reads it when there are some. Same
+request after the fix: 0.05, pass.
+
+Two more fixes were definitions, not tuning: the code question did not mention
+headers (two catapults carry their payload in one), and no question covered a
+bulk export of the account's data (two impostors do that).
+
+No criteria name an item from the scenarios (a test checks for the
+scenario's postcodes, quantities and paths). Version 2 was then run once on
+`siege-check-s2` and left alone.
+
+## The checklist this example teaches
+
+1. Write the decision as a truth table first. Ask only for its inputs.
+2. Anything that is counting, comparing or arithmetic: code. Give Jev words.
+3. One judgment per question; a person should answer it at a glance.
+4. Give the question the thing it is about (`entered_values`), and let code
+   skip the question when that thing is empty.
+5. Keep "no" definitions to the question's own subject. A "no" that lists
+   other situations (a sale, a traveller) decides for the model.
+6. Pair every Choice with its companion Noul and read the choice only on yes.
+7. Read single answers, fix the state or the definition, and check once on
+   data you did not tune on.

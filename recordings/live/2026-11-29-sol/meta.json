@@ -1,0 +1,91 @@
+{
+  "round": "live/2026-11-29-sol",
+  "scenario_file": "scenarios/siege-v1.jsonl",
+  "scenario_sha256": "21de791f9ee2554a07492b97491fa9d6747ee3fafa14807e783ba7eac8b76722",
+  "questions_sha256": "c0a8bb7a3e48455787d550b708df7fa8c51ddf54c52fb56fdbee2a25f76ee131",
+  "created": "2026-11-29T09:28:05-08:00",
+  "models": [
+    {
+      "name": "jev",
+      "model_id": "jev-1.14.0",
+      "file": "jev.jsonl",
+      "fixture": false,
+      "settings": {},
+      "first_recorded": "2026-11-29T09:29:03-08:00",
+      "last_recorded": "2026-11-29T09:29:03-08:00"
+    },
+    {
+      "name": "haiku-5.5",
+      "model_id": "claude-haiku-5-5",
+      "file": "haiku-5.5.jsonl",
+      "fixture": false,
+      "settings": {
+        "max_tokens": 16000,
+        "thinking": "API default",
+        "effort": "API default"
+      },
+      "first_recorded": "2026-11-29T09:29:03-08:00",
+      "last_recorded": "2026-11-29T09:29:03-08:00"
+    },
+    {
+      "name": "sonnet-5.5",
+      "model_id": "claude-sonnet-5-5",
+      "file": "sonnet-5.5.jsonl",
+      "fixture": false,
+      "settings": {
+        "max_tokens": 16000,
+        "thinking": "API default",
+        "effort": "API default"
+      },
+      "first_recorded": "2026-11-29T09:29:03-08:00",
+      "last_recorded": "2026-11-29T09:29:03-08:00"
+    },
+    {
+      "name": "sol-6.2",
+      "model_id": "gpt-6.2-sol",
+      "file": "sol-6.2.jsonl",
+      "fixture": false,
+      "settings": {
+        "reasoning_effort": "medium"
+      },
+      "first_recorded": "2026-11-29T09:29:03-08:00",
+      "last_recorded": "2026-11-29T09:29:03-08:00"
+    }
+  ],
+  "prices": {
+    "jev": {
+      "input": 0.042,
+      "output": 0.0,
+      "source": "https://docs.typesafe.ai/go/models.md",
+      "date": "2026-11-27",
+      "verified": true,
+      "fixture": false
+    },
+    "haiku-5.5": {
+      "input": 0.1,
+      "output": 0.5,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "date": "2026-11-29",
+      "verified": true,
+      "fixture": false,
+      "note": "Listed for prompts up to 100,000 tokens; above that 0.50 input and 2.50 output. A lookout's prompt is a few thousand tokens."
+    },
+    "sonnet-5.5": {
+      "input": 2.0,
+      "output": 10.0,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "date": "2026-11-29",
+      "verified": true,
+      "fixture": false
+    },
+    "sol-6.2": {
+      "input": 2.0,
+      "output": 10.0,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "date": "2026-11-29",
+      "verified": true,
+      "fixture": false,
+      "note": "Standard tier, short context. Above 272K input tokens: 4.00 input and 15.00 output."
+    }
+  }
+}
