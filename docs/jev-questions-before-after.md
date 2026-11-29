@@ -203,3 +203,24 @@ What this shows:
 * The `PUT` clause the audit criticised (M1) is what catches the six method
   probes here, and what causes unsure answers on the siege shop's own
   `PUT /account/profile`. A route table would serve both.
+
+### The paper's comparison model on the same sample
+
+The paper's tables compare Jev with Gemini 3.6 Flash (its abstract and
+conclusion say "GPT-5.6 Luna"; the tables, which are what we cite, say Gemini).
+Our `gemini-flash` lookout is set up the way the paper describes: structured
+output at the lowest thinking level. It was asked version 1's questions about
+the same 300 requests (`recorder/eval_llm.py`; answers in
+`data/csic2010/results/`, not committed).
+
+| | Visible attacks (32) | Probes (19) | Nothing visible (99) | False alarms (150 normal) | Median answer | Per million decisions |
+|---|---|---|---|---|---|---|
+| Jev v1 | 28 | 0 | 12 | 0 | 62 ms | $89 |
+| Jev v2 | 29 | 17 | 19 | 0 | 61 ms | $69 |
+| Gemini 3.6 Flash | 31 | 19 | 26 | 1 | 1.23 s | $1,563 |
+
+The shape matches the paper's Table 4 at k=1 (Jev $74 and 315 ms against
+Gemini $1,651 and 2.42 s): Gemini is a little more accurate, Jev is about 20
+times faster and about 22 times cheaper. Jev v2 closes most of the accuracy gap
+on visible attacks and probes. Per-million costs are list price times the
+recorded tokens; latency is measured from this machine.
