@@ -35,6 +35,7 @@
 import { CONFIG } from "./config.js";
 import { CAST, COUNTER_TEXT } from "./cast.js";
 import { COUNTERS, SCOUT, decide, isAttack, squadFor } from "./rules.js";
+import { formatMoney, formatMs } from "./format.js";
 
 export const SECTIONS = Object.freeze(["seen", "cards", "code", "table", "happened"]);
 
@@ -151,9 +152,10 @@ const tidy = (x, places) => {
 };
 
 const fmtGold = (x) => fmtNum(tidy(x, 2));
-const fmtDelta = (x) => (isNumber(x) ? (x > 0 ? `+${fmtGold(x)}` : fmtGold(x)) : "not known");
+// A change, never a level: "+20", "-40", and a zero in words, so that "King 0"
+// cannot be read as a dead king.
+const fmtDelta = (x) => (isNumber(x) ? (x === 0 ? "no change" : x > 0 ? `+${fmtGold(x)}` : fmtGold(x)) : "not known");
 const fmtUsd = (x) => `$${fmtNum(x)}`;
-const fmtSig = (x, digits) => fmtNum(Number(x.toPrecision(digits)));
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 // --------------------------------------------------------------------- seen
@@ -586,9 +588,9 @@ function buildHappened(event, answer, outcome, config) {
     { label: "Sent", value: sentText },
     { label: "Lookout took", value: latencyS === null ? (looked ? "not recorded" : "nobody looked") : `${fmtNum(latencyS)} s` },
     { label: "The look cost", value: costText },
-    { label: "Gold", value: fmtDelta(delta("goldDelta")) },
-    { label: "Walls", value: fmtDelta(delta("wallDelta")) },
-    { label: "King", value: fmtDelta(delta("kingDelta")) },
+    { label: "Gold change", value: fmtDelta(delta("goldDelta")) },
+    { label: "Walls change", value: fmtDelta(delta("wallDelta")) },
+    { label: "King change", value: fmtDelta(delta("kingDelta")) },
   ];
 
   return {
@@ -1136,7 +1138,9 @@ function renderOwn(summary, meta) {
   const round = own(meta, "round");
   const allFixtures = entries.length > 0 && entries.every((entry) => entry.fixture !== false);
   const usd = (value, write) => (isNumber(value) ? write(value) : "not recorded");
-  const total = (value) => usd(value, (amount) => `$${fmtSig(amount, 4)}`);
+  // Money and time are written by format.js, the way the scoreboard writes
+  // them: cut, never rounded up.
+  const total = (value) => usd(value, formatMoney);
   const gameOfEntry = (entry) => (isObject(entry.game) ? entry.game : null);
   const state = (entry, name) => (isObject(entry.final) ? count(entry.final[name]) : "no castle");
   const stat = (entry, name) => (isObject(entry.stats) ? count(entry.stats[name]) : "no castle");
@@ -1220,11 +1224,11 @@ function renderOwn(summary, meta) {
       (entry) => [
         el("td", null, count(entry.looks)),
         el("td", null, count(entry.failedCalls)),
-        el("td", null, isNumber(entry.medianLatencyS) ? `${fmtNum(entry.medianLatencyS)} s` : "no answered look"),
+        el("td", null, isNumber(entry.medianLatencyS) ? formatMs(entry.medianLatencyS * 1000) : "no answered look"),
         el(
           "td",
           null,
-          usd(entry.costPerLookUsd, (value) => `$${fmtSig(value, 4)}`),
+          usd(entry.costPerLookUsd, formatMoney),
           isNumber(entry.unpricedLooks) && entry.unpricedLooks > 0
             ? el("span", { class: "unpriced" }, ` (${plural(entry.unpricedLooks, "look", "looks")} without a recorded price)`)
             : null,

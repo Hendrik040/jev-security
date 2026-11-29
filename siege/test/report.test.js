@@ -8,6 +8,9 @@ import { PAPER } from "../src/paper.js";
 import { COUNTERS, SCOUT, decide } from "../src/rules.js";
 import { buildRound } from "../src/load.js";
 import { resolve } from "../src/sim.js";
+import { formatMoney, formatMs } from "../src/format.js";
+import { frameAt, buildShow } from "../src/anim.js";
+import { scoreModel, renderScoreboard } from "../src/panel.js";
 import {
   RESULTS,
   SECTIONS,
@@ -708,7 +711,7 @@ test("happened: the display rows show the recorded numbers", () => {
     assert.equal(Number(cost[1]), pair.answer.cost_usd);
     assert.ok(rows.Truth.startsWith(CAST[pair.event.truth].name));
     assert.ok(rows.Truth.includes(CAST[pair.event.truth].real));
-    for (const label of ["Result", "Truth", "Sent", "Lookout took", "The look cost", "Gold", "Walls", "King"]) {
+    for (const label of ["Result", "Truth", "Sent", "Lookout took", "The look cost", "Gold change", "Walls change", "King change"]) {
       assert.ok(typeof rows[label] === "string" && rows[label] !== "", `${label} row`);
     }
   }
@@ -1287,7 +1290,7 @@ test("renderClosing: beside them this round's own numbers per lookout, under 'ou
   for (const entry of summary) {
     assert.ok(own.includes(entry.name), entry.name);
     assert.ok(own.includes(entry.modelId), entry.modelId);
-    assert.ok(own.includes(`${entry.medianLatencyS} s`), `${entry.name} median latency`);
+    assert.ok(own.includes(formatMs(entry.medianLatencyS * 1000)), `${entry.name} median latency`);
     assert.ok(own.includes(String(entry.failedCalls)));
     assert.ok(own.includes(String(entry.stats.stopped)));
   }
@@ -1398,10 +1401,10 @@ test("renderClosing: a castle that fell or skipped is not shown as if it had met
   // The pricey castle: 200 answers recorded for $1.058, 123 visitors looked at for $0.6507.
   const priceyRecorded = ownRow(tables.recording, "fixture-pricey");
   const pricey = ownRow(tables.visitors, "fixture-pricey");
-  assert.equal(priceyRecorded["cost of the whole recording"], "$1.058");
+  assert.equal(priceyRecorded["cost of the whole recording"], formatMoney(summarise(LOADED).find((e) => e.name === "fixture-pricey").totalCostUsd));
   assert.deepEqual(
     ["visitors faced", "looked at", "skipped, could not pay", "never reached", "paid for looks"].map((header) => pricey[header]),
-    ["139 of 200", "123", "16", "61", "$0.6507"],
+    ["139 of 200", "123", "16", "61", "$0.6506"],
   );
   assert.equal(ownRow(tables.attackers, "fixture-pricey")["attackers faced"], "51 of 72");
   // A castle that stood paid for all of it, and the card says the same number twice.
@@ -1435,10 +1438,10 @@ test("renderClosing: a fall in a hand-made round, counted by the real rules", ()
   const tables = ownTables(html);
   assert.equal(ownRow(tables.recording, "a")["visitors asked about"], String(all));
   assert.equal(ownRow(tables.recording, "a")["failed calls"], String(all));
-  assert.equal(ownRow(tables.recording, "a")["cost of the whole recording"], "$" + all / 1000);
+  assert.equal(ownRow(tables.recording, "a")["cost of the whole recording"], formatMoney(all / 1000));
   assert.deepEqual(
     ["visitors faced", "looked at", "never reached", "paid for looks"].map((header) => ownRow(tables.visitors, "a")[header]),
-    [fatal + " of " + all, String(fatal), "1", "$" + fatal / 1000],
+    [fatal + " of " + all, String(fatal), "1", formatMoney(fatal / 1000)],
   );
   assert.deepEqual(
     [ownRow(tables.attackers, "a")["attackers faced"], ownRow(tables.attackers, "a").missed],
@@ -1483,4 +1486,39 @@ test("renderClosing: markup in meta.json, the lookout names and the paper text i
   }
   checkHtml(renderClosing({ paper: null, summary: null, meta: null }));
   checkHtml(renderClosing({}));
+});
+
+// ---------------------------------------------------- one way to write a number
+
+test("step 5 names its three numbers as changes, and writes no change in words", () => {
+  const stopped = PAIRS.find((p) => p.outcome?.result === "stopped" && p.outcome.wallDelta === 0 && p.outcome.kingDelta === 0);
+  const rows = Object.fromEntries(reportOf(stopped).happened.rows.map((row) => [row.label, row.value]));
+  assert.equal(rows["Walls change"], "no change");
+  assert.equal(rows["King change"], "no change");
+  assert.match(rows["Gold change"], /^-[0-9.]+$/, "a stop costs gold: the look and the unit");
+  assert.equal(rows.King, undefined, "no row reads like the king's level");
+  const hit = PAIRS.find((p) => p.outcome?.result === "missed" && p.outcome.wallDelta < 0);
+  const hitRows = Object.fromEntries(reportOf(hit).happened.rows.map((row) => [row.label, row.value]));
+  assert.match(hitRows["Walls change"], /^-[0-9.]+$/);
+});
+
+test("the closing card and the scoreboard write the same money and the same time the same way", () => {
+  const summary = summarise(LOADED);
+  const tables = ownTables(renderClosing({ paper: PAPER, summary, meta: META }));
+  const show = buildShow(LOADED, CONFIG);
+  const end = scoreModel(frameAt(show, show.duration), LOADED);
+  for (const entry of summary) {
+    const recorded = ownRow(tables.recording, entry.name);
+    assert.equal(recorded["cost of the whole recording"], formatMoney(entry.totalCostUsd), entry.name);
+    assert.ok(recorded["cost per look"].startsWith(formatMoney(entry.costPerLookUsd)), entry.name);
+    assert.equal(recorded["median latency"], formatMs(entry.medianLatencyS * 1000), entry.name);
+    assert.equal(ownRow(tables.visitors, entry.name)["paid for looks"], formatMoney(entry.game.paidUsd), entry.name);
+    // What the castle paid in the game is the scoreboard's "spent on looking" at the end.
+    const row = end.rows.find((r) => r.name === entry.name);
+    assert.equal(formatMoney(row.spendDollars), formatMoney(entry.game.paidUsd), `${entry.name} scoreboard`);
+  }
+  // Cut, never rounded up: 0.344082 is $0.3440 on both.
+  assert.equal(formatMoney(0.344082), "$0.3440");
+  assert.equal(formatMoney(0.650694), "$0.6506");
+  assert.ok(renderScoreboard(end).includes("$0.6506"));
 });
