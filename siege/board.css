@@ -1,0 +1,1123 @@
+/* The Siege: the page's layout and the look of every panel.
+
+   Black ground, white type, one pink. Pink means "the lookout raised the
+   alarm" and nothing else: what is picked, pressed or fired is white.
+   Inter Tight for text, Fragment Mono for numbers and labels, VT323 only for
+   the stage's own lettering. No text is under 13px.
+
+   The tokens are those of siege/style.css and siege/lab/lab.css, repeated
+   here so this sheet stands alone.
+
+   Parts, in this order:
+     1  tokens and base
+     2  the page grid: .board-page, .board-stage, .board-plates, .board-score,
+        .board-drawer and its head (src/panel.js renderDrawerHead(): .drawer-*),
+        .board-closing, .board-note
+     3  the controls bar, src/controls.js mountControls(): .ctl-*
+     4  the scoreboard, src/panel.js renderScoreboard(): .sb, .sb-*
+     5  the nameplate, src/panel.js renderNameplate(): .np, .np-*
+     6  the report, src/report.js renderReport(): .report and what is in it
+     7  the closing card, src/report.js renderClosing(): .closing and what is in it
+     8  reduced motion
+     9  the noul bar's widths: one rule per whole percent report.js writes */
+
+/* ------------------------------------------------------------ 1 tokens, base */
+
+:root {
+  --pink: #F386A1;
+  --ink: #000000;
+  --paper: #FEFEFE;
+  --mute: #9a9a9a;
+  --rule: #3a3a3a;
+  --font-head: 'Inter Tight', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'Fragment Mono', ui-monospace, Menlo, monospace;
+  --font-pixel: 'VT323', ui-monospace, Menlo, monospace;
+
+  /* The stage is a 960 x 540 picture shown at a whole multiple. */
+  --stage-w: 960;
+  --stage-h: 540;
+  --stage-scale: 1;
+  --drawer-w: 520px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--font-head);
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+/* Every focused control shows a ring that stands clear of it. */
+:focus-visible {
+  outline: 3px solid var(--paper);
+  outline-offset: 2px;
+}
+
+/* -------------------------------------------------------------- 2 page grid */
+
+/* From the top: the controls bar, the stage, the scoreboard, in one column
+   as wide as the window. The stage stands in its middle. */
+.board-page {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  align-content: start;
+  row-gap: 10px;
+  padding: 0 0 8px;
+}
+
+/* On a screen with room beside the stage the scoreboard can stand there. It
+   needs the stage's width and the table's 1200px: 2200px and up at 1x. */
+.board-page[data-score="beside"] {
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 16px;
+}
+.board-page[data-score="beside"] .ctl-bar { grid-column: 1 / -1; }
+.board-page[data-score="beside"] .board-score { align-self: start; }
+
+/* The stage: the canvas at a whole multiple of its own pixels, never between
+   two. The media queries below pick the largest multiple that leaves room
+   for the bar over the stage and the scoreboard under it; a page may set
+   --stage-scale on .board-stage itself. */
+.board-stage {
+  position: relative;
+  width: calc(var(--stage-w) * var(--stage-scale) * 1px);
+  height: calc(var(--stage-h) * var(--stage-scale) * 1px);
+  justify-self: center;
+  overflow: hidden;
+  background: var(--ink);
+  outline: 1px solid var(--rule);
+}
+.board-stage canvas,
+canvas.stage {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  background: var(--ink);
+}
+/* Lettering drawn on or over the stage in the stage's own face. */
+.board-stage .stage-word {
+  font-family: var(--font-pixel);
+  font-size: 20px;
+  line-height: 1;
+}
+
+/* Beside the stage's own height the window has to hold the bar (53px), two
+   gaps (20px) and the scoreboard (about 390px with four castles, 460px when
+   two of them have fallen): 480px to 540px. So
+   the stage is doubled from 1080 + 480 = 1560px of height, not from 1080px:
+   on a 1920 x 1080 screen a doubled stage fills the whole screen and the
+   scoreboard is a screen further down. There the stage is 960 x 540 and bar,
+   stage and scoreboard are on the screen together. */
+@media (min-width: 1920px) and (min-height: 1560px) { :root { --stage-scale: 2; } }
+@media (min-width: 2880px) and (min-height: 2100px) { :root { --stage-scale: 3; } }
+@media (min-width: 3840px) and (min-height: 2640px) { :root { --stage-scale: 4; } }
+
+/* The nameplates lie over the stage. The page places each one with left and
+   top in percent of the stage, so they keep their place at every multiple. */
+.board-plates {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.board-plates .np { position: absolute; }
+
+/* The scoreboard's box. A window narrower than the table scrolls it sideways.
+   The box is a container, so the table can tell how wide it came out. */
+.board-score {
+  container-type: inline-size;
+  width: 100%;
+  max-width: 1920px;
+  min-width: 0;
+  justify-self: center;
+  overflow-x: auto;
+  padding: 0 16px;
+}
+
+/* The report: a drawer on the right, about 520px wide, that scrolls on its
+   own. Closed it is off the page and cannot be tabbed into. */
+.board-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  width: min(var(--drawer-w), 100vw);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--mute) var(--ink);
+  background: var(--ink);
+  border-left: 2px solid var(--paper);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 160ms ease-out, visibility 0s linear 160ms;
+}
+.board-drawer[data-open="1"] {
+  transform: none;
+  visibility: visible;
+  transition: transform 160ms ease-out, visibility 0s;
+}
+/* The drawer's head (src/panel.js renderDrawerHead) stays in view while the
+   report scrolls under it: a button for each of the report's five steps, the
+   button that closes the drawer, and under them what came of it. A report is
+   several screens long; the head is how its last steps are one press away. */
+.board-drawer-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 10px;
+  background: var(--ink);
+  border-bottom: 1px solid var(--paper);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.drawer-jumps { display: flex; min-width: 0; }
+.drawer-jump[data-jump], .drawer-close {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 7px 0 5px;
+  border: 1px solid var(--paper);
+  border-radius: 0;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.drawer-close { padding: 0 8px; }
+/* The five steps are one strip: neighbours share an edge. */
+.drawer-jump + .drawer-jump { margin-left: -1px; }
+.drawer-jump:hover, .drawer-close:hover { background: var(--rule); }
+.drawer-jump:active, .drawer-close:active { background: var(--mute); color: var(--ink); }
+.drawer-jump:focus-visible, .drawer-close:focus-visible { position: relative; z-index: 1; }
+/* The step's number, as it stands before the step's title in the report. */
+.drawer-step {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+}
+/* What came of it, as in the report's last step. Nobody looked: a broken bar. */
+.drawer-result {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 1px 0 1px 10px;
+  border-left: 5px solid var(--paper);
+  font-family: var(--font-head);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--paper);
+}
+.drawer-result[data-result="skipped"],
+.drawer-result[data-result="none"],
+.drawer-result[data-result="other"] { border-left-style: dashed; }
+
+/* The open drawer must not lie over the castle its report is about. So the
+   whole page moves aside by the drawer's width: bar, stage and scoreboard
+   stand in what is left. The 960px stage and the drawer need 1480px. The
+   scoreboard keeps its 1200px and scrolls sideways in a narrower rest; its
+   columns are in the order of what must stay in view. The drawer is either
+   inside .board-page or follows it. */
+@media (min-width: 1480px) {
+  .board-page:has(~ .board-drawer[data-open="1"]),
+  .board-page:has(.board-drawer[data-open="1"]) { padding-right: var(--drawer-w); }
+}
+/* A window too narrow for stage and drawer side by side: the drawer lies over
+   the page and only the controls move out from under it. */
+@media (max-width: 1479.98px) {
+  .board-page:has(~ .board-drawer[data-open="1"]) .ctl-bar,
+  .board-page:has(.board-drawer[data-open="1"]) .ctl-bar { padding-right: calc(var(--drawer-w) + 16px); }
+}
+/* A stage at a multiple needs that much more beside the drawer. Where the
+   window holds the multiple but not the drawer as well, the stage steps one
+   multiple down while a report is open. */
+@media (min-width: 1920px) and (max-width: 2439.98px) {
+  .board-page:has(~ .board-drawer[data-open="1"]),
+  .board-page:has(.board-drawer[data-open="1"]) { --stage-scale: 1; }
+}
+@media (min-width: 2880px) and (max-width: 3399.98px) {
+  .board-page:has(~ .board-drawer[data-open="1"]),
+  .board-page:has(.board-drawer[data-open="1"]) { --stage-scale: 2; }
+}
+@media (min-width: 3840px) and (max-width: 4359.98px) {
+  .board-page:has(~ .board-drawer[data-open="1"]),
+  .board-page:has(.board-drawer[data-open="1"]) { --stage-scale: 3; }
+}
+
+/* The closing card's place: a full page of its own under the board. */
+.board-closing {
+  border-top: 2px solid var(--paper);
+  background: var(--ink);
+}
+
+/* What the page has to say itself: a lookout without a recording, a round
+   that was refused. */
+.board-note {
+  margin: 0;
+  padding: 8px 16px;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  color: var(--paper);
+  border: 1px dashed var(--paper);
+}
+.board-note[data-kind="error"] { border-style: solid; border-width: 2px; }
+
+/* --------------------------------------------------------------- 3 controls */
+
+.ctl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 14px;
+}
+/* The names are the ones src/controls.js mountControls() writes; its header
+   lists the bar's parts. */
+.ctl-group { display: flex; align-items: center; }
+.ctl-moves { gap: 6px; }
+/* What a row of buttons sets, for a room that cannot hover for a tooltip. */
+.ctl-caption {
+  margin-right: 8px;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--mute);
+}
+
+.ctl-button {
+  appearance: none;
+  min-width: 44px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--paper);
+  border-radius: 0;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 80ms linear, color 80ms linear;
+}
+.ctl-button:hover { background: var(--rule); }
+.ctl-button:active { background: var(--mute); color: var(--ink); }
+/* Pressed: this is the speed that is on, this is where the dial stands.
+   White on black turned round, so it shows from the back of a room. */
+.ctl-button[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--ink);
+}
+.ctl-button[aria-pressed="true"]:hover { background: var(--paper); }
+/* The focus ring stands over the neighbours' edges. */
+.ctl-button:focus-visible { position: relative; z-index: 1; }
+
+/* The four that move the clock keep their width when the bar wraps. Play
+   changes its word (play, pause, play again): it is as wide as the longest,
+   so nothing beside it shifts. */
+.ctl-prev, .ctl-play, .ctl-next, .ctl-restart { flex: none; }
+.ctl-play { min-width: 108px; }
+
+/* The speeds and the dial are each one switch: the steps share their edges
+   and one of them is pressed. */
+.ctl-speeds, .ctl-dial { gap: 0; }
+.ctl-speed { min-width: 52px; }
+.ctl-latency { min-width: 92px; }
+.ctl-speed + .ctl-speed, .ctl-latency + .ctl-latency { margin-left: -1px; }
+
+/* The readout, "wave 2 of 5, 1:04 of 2:02": figures of one width, held to the
+   right, so it does not jitter as it runs and moves nothing when it grows. */
+.ctl-readout {
+  margin-left: auto;
+  font-size: 16px;
+  line-height: 36px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------- 4 scoreboard */
+
+/* The columns have fixed shares of the width, so no column moves when a
+   number grows or a note appears while the round plays. The table needs
+   1200px, which a 1280px window holds with the box's padding; narrower than
+   that it scrolls sideways, and what goes out of view first are the counts on
+   the right, not the answer time and the spend. */
+.sb {
+  width: 100%;
+  min-width: 1200px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.sb-caption {
+  caption-side: top;
+  padding: 0 0 6px;
+  text-align: left;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+.sb[data-wave] .sb-wave,
+.sb-wave { color: var(--paper); margin-right: 12px; }
+.sb-sofar { margin-right: 12px; }
+.sb-dial { color: var(--paper); margin-right: 12px; }
+/* The page's note on which recording is playing, its date, and that the test
+   set is our own (renderScoreboard option `round`), at the caption's right. */
+.sb-round {
+  float: right;
+  margin-left: 12px;
+  padding: 0 8px;
+  white-space: nowrap;
+  color: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--paper);
+}
+/* The key to the lamp: each of its four states with its word. */
+.sb-key { display: inline-block; white-space: nowrap; }
+.sb-key-item { display: inline-block; margin-right: 14px; }
+.sb-key-lamp {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  box-shadow: inset 0 0 0 2px var(--paper);
+}
+
+.sb-h {
+  padding: 6px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--paper);
+  vertical-align: bottom;
+  border-bottom: 1px solid var(--paper);
+}
+.sb-h-lookout { text-align: left; padding-left: 38px; width: 21%; }
+.sb-h-num { text-align: right; width: 6%; }
+/* king, walls; gold, answer time; spend; got through; false alarms */
+.sb-h:nth-child(2), .sb-h:nth-child(3) { width: 7%; }
+.sb-h:nth-child(4), .sb-h:nth-child(5) { width: 8%; }
+.sb-h:nth-child(6) { width: 9.5%; }
+.sb-h:nth-child(10) { width: 7%; }
+.sb-h:nth-child(11) { width: 8.5%; }
+
+.sb-row[data-lookout] { border-bottom: 1px solid var(--rule); }
+.sb-row > * { padding: 8px 6px; vertical-align: top; }
+/* Three groups: how the castle stands, what its lookout is like, what
+   happened. A thin line stands where one ends and the next begins. */
+.sb-h:nth-child(5), .sb-row > :nth-child(5),
+.sb-h:nth-child(7), .sb-row > :nth-child(7) { border-left: 1px solid var(--rule); }
+
+/* Who the lookout is. The lamp hangs in the margin left of the name. */
+.sb-lookout {
+  position: relative;
+  padding-left: 38px;
+  text-align: left;
+  font-weight: 400;
+}
+.sb-lamp {
+  position: absolute;
+  left: 14px;
+  top: 14px;
+  width: 14px;
+  height: 14px;
+  box-shadow: inset 0 0 0 2px var(--paper);
+}
+.sb-lamp[data-lamp="idle"], .sb-key-lamp[data-lamp="idle"] { background: transparent; }
+.sb-lamp[data-lamp="looking"], .sb-key-lamp[data-lamp="looking"] { background: linear-gradient(to top, var(--paper) 50%, transparent 0); }
+/* Pink: the lookout raised the alarm. The only pink on the scoreboard. */
+.sb-lamp[data-lamp="alarm"], .sb-key-lamp[data-lamp="alarm"] { background: var(--pink); box-shadow: inset 0 0 0 2px var(--pink); }
+.sb-lamp[data-lamp="dark"], .sb-key-lamp[data-lamp="dark"] { box-shadow: inset 0 0 0 2px var(--rule); }
+
+/* The name has a line to itself. Model id and badge follow, on one line where
+   the column is wide enough for both. */
+.sb-name {
+  display: block;
+  font-family: var(--font-head);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 26px;
+  overflow-wrap: anywhere;
+}
+.sb-model { display: inline-block; font-size: 13px; line-height: 18px; color: var(--mute); margin: 4px 8px 0 0; overflow-wrap: anywhere; vertical-align: top; }
+.sb-badge {
+  display: inline-block;
+  vertical-align: top;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 0 5px;
+  font-size: 13px;
+  line-height: 18px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+/* A fixture is not a model: its badge is black on white in every row. */
+.sb-badge[data-fixture="true"] { background: var(--paper); color: var(--ink); }
+.sb-badge[data-fixture="false"] { box-shadow: inset 0 0 0 1px var(--paper); }
+.sb-row[data-fixture="true"] .sb-model { font-style: normal; }
+
+/* Numbers: one width per digit, right-aligned so the columns line up. A
+   value that is words ("no answer", "no price recorded") may wrap. */
+.sb-num { text-align: right; }
+.sb-val { font-size: 24px; line-height: 26px; }
+/* "of 300" stands under the number, so the column can be narrow. */
+.sb-of { font-size: 13px; line-height: 16px; color: var(--mute); }
+.sb-level .sb-of { display: block; }
+.sb-gold .sb-val { display: block; }
+.sb-time .sb-val, .sb-money .sb-val { display: block; font-size: 20px; }
+/* Words where a number would stand ("no answer", "no price recorded"). */
+.sb-num[data-words="1"] .sb-val { font-size: 15px; line-height: 20px; padding-top: 4px; }
+.sb-count[data-zero="1"] .sb-val { color: var(--mute); }
+.sb-note { display: block; font-size: 13px; line-height: 16px; color: var(--mute); }
+/* A look without a recorded price is not a free look: the note is in white. */
+.sb-unpriced { color: var(--paper); text-decoration: underline dotted; text-underline-offset: 3px; }
+
+.sb-meter, .np-meter {
+  display: block;
+  height: 8px;
+  box-shadow: inset 0 0 0 1px var(--paper);
+}
+.sb-meter[data-meter] { width: 100%; max-width: 104px; margin: 6px 0 0 auto; }
+.sb-fill, .np-fill { display: block; height: 100%; background: var(--paper); }
+
+/* A castle that is out keeps its numbers; they go grey and the name is
+   struck. Under model id and badge, in the same place in every fallen row,
+   stands why: "king fell in wave 3 to a battering ram" in white, the loudest
+   words of the row, and after them the visitor's id in grey. */
+.sb-row[data-out="1"] .sb-name { text-decoration: line-through; text-decoration-thickness: 2px; color: var(--mute); }
+.sb-row[data-out="1"] .sb-val { color: var(--mute); }
+.sb-row[data-out="1"] .sb-meter { box-shadow: inset 0 0 0 1px var(--mute); }
+.sb-row[data-out="1"] .sb-fill { background: var(--mute); }
+.sb-out {
+  display: block;
+  margin-top: 6px;
+  font-family: var(--font-head);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 21px;
+  color: var(--paper);
+}
+.sb-out-at { display: block; font-family: var(--font-mono); font-size: 13px; font-weight: 400; line-height: 17px; color: var(--mute); white-space: nowrap; }
+/* Every fallen row has the same shape. In a wide table the sentence is one
+   line for every kind of attacker. In a narrower one the longer sentences
+   need two, so there the id stands on the third line in every fallen row. */
+@container (max-width: 1640px) {
+  .sb-out { position: relative; min-height: 59px; padding-bottom: 17px; }
+  .sb-out-at { position: absolute; left: 0; bottom: 0; }
+}
+
+/* The selected castle, the one whose report is open, is marked in white: a
+   bar at the row's edge and a line under the name. Not in pink: the lamp
+   beside it is pink when the lookout raises the alarm, and the two must not
+   be taken for each other. */
+.sb-row[data-selected="1"] { box-shadow: inset 5px 0 0 var(--paper); }
+.sb-row[data-selected="1"] .sb-name { width: max-content; max-width: 100%; text-decoration: underline; text-decoration-color: var(--paper); text-decoration-thickness: 3px; text-underline-offset: 5px; }
+.sb-row[data-selected="1"][data-out="1"] .sb-name { text-decoration-line: underline line-through; text-decoration-color: var(--mute); }
+
+/* --------------------------------------------------------------- 5 nameplate */
+
+/* The plate over a castle: as siege/scene.html draws it, 300 x 88 on the
+   doubled stage, black with a white edge right and below. */
+.np[data-lookout], .np {
+  width: 300px;
+  min-height: 88px;
+  padding: 7px 10px 8px 12px;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--font-mono);
+  border-right: 2px solid var(--paper);
+  border-bottom: 2px solid var(--paper);
+  overflow: hidden;
+}
+/* Pink edge: this lookout has just raised the alarm. */
+.np[data-lamp="alarm"] { border-color: var(--pink); }
+.np[data-lamp="dark"] { border-color: var(--mute); }
+
+.np-who { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.np-name {
+  font-family: var(--font-head);
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: 0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.np-badge, .np-out {
+  flex: none;
+  padding: 0 5px;
+  font-size: 13px;
+  line-height: 17px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.np-badge[data-fixture="true"] { background: var(--paper); color: var(--ink); }
+.np-badge[data-fixture="false"] { box-shadow: inset 0 0 0 1px var(--paper); }
+.np[data-fixture="true"] .np-who { flex-wrap: wrap; row-gap: 3px; }
+.np-out { order: 2; box-shadow: inset 0 0 0 1px var(--paper); }
+.np-name { order: 1; }
+.np-badge { order: 3; }
+
+.np-meters { display: flex; gap: 10px; margin-top: 8px; }
+.np-level { flex: 1 1 0; min-width: 0; }
+.np-label {
+  display: block;
+  font-size: 13px;
+  line-height: 15px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+.np-meter[data-meter] { margin-top: 3px; }
+
+.np[data-out="1"] .np-name { text-decoration: line-through; text-decoration-thickness: 2px; color: var(--mute); }
+.np[data-out="1"] .np-meter { box-shadow: inset 0 0 0 1px var(--mute); }
+.np[data-out="1"] .np-fill { background: var(--mute); }
+
+/* ------------------------------------------------------------------ 6 report */
+
+/* One visitor at one castle, in five steps. --line-unsure and --line-alarm
+   are the truth table's two lines in percent. They are not set here: the page
+   sets them from config.js thresholds, and without them the bar has no marks. */
+.report {
+  counter-reset: step;
+  padding: 16px 20px 40px;
+  font-family: var(--font-head);
+  font-size: 16px;
+  line-height: 1.45;
+  border-top: 6px solid var(--ink);
+}
+/* Pink top edge: the code raised the alarm for this visitor. */
+.report[data-row="alarm"] { border-top-color: var(--pink); }
+.report[data-row] p, .report dl, .report dd, .report ol { margin: 0; }
+.report[data-result] > section { margin-top: 28px; }
+
+.report-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.report-title {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.report .event-id, .closing .event-id { font-family: var(--font-mono); font-weight: 400; }
+.report .lookout-name, .closing .lookout-name { font-family: var(--font-head); font-weight: 600; }
+.report .badge, .closing .badge {
+  display: inline-block;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 18px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.report .badge[data-fixture="true"], .closing .badge[data-fixture="true"] { background: var(--paper); color: var(--ink); }
+.report .badge[data-fixture="false"], .closing .badge[data-fixture="false"] { box-shadow: inset 0 0 0 1px var(--paper); }
+.report .model-id, .closing .model-id { font-family: var(--font-mono); font-size: 13px; color: var(--mute); }
+
+/* The five steps are numbered, so the order reads from the back of a room. */
+.report .section-title {
+  counter-increment: step;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--paper);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.report .section-title::before {
+  content: counter(step);
+  flex: none;
+  width: 22px;
+  height: 22px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 22px;
+  text-align: center;
+  letter-spacing: 0;
+}
+.report-seen[data-section], .report-cards[data-section], .report-code[data-section],
+.report-table[data-section], .report-happened[data-section] { scroll-margin-top: calc(var(--drawer-head, 100px) + 10px); }
+
+/* Label and value, row by row. Values are attack strings: they wrap anywhere
+   and keep their own spaces. */
+.report .rows { font-family: var(--font-mono); font-size: 14px; line-height: 1.4; }
+.report .row {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr);
+  gap: 0 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.report .row-label { font-size: 13px; color: var(--mute); overflow-wrap: anywhere; }
+.report .row-value { overflow-wrap: anywhere; white-space: pre-wrap; font-variant-numeric: tabular-nums; }
+.report .row-value.empty[data-empty="true"] { color: var(--mute); }
+
+.report .rows.record { margin-bottom: 14px; }
+/* A counted fact: its number stands out, what it means is underneath. */
+.report .rows.facts .row { grid-template-columns: minmax(0, 1fr) max-content; }
+.report .rows.facts .row-label { align-self: center; color: var(--paper); font-size: 14px; }
+.report .rows.facts .row-value { font-size: 20px; line-height: 1.2; text-align: right; }
+.report .fact-meaning, .report .fact-usual {
+  grid-column: 1 / -1;
+  font-family: var(--font-head);
+  font-size: 14px;
+  line-height: 1.35;
+  color: var(--mute);
+}
+.report .fact-meaning { margin-top: 2px; }
+.report .seen-shop { margin-top: 14px; padding: 10px 12px; box-shadow: inset 0 0 0 1px var(--rule); }
+.report .rows.shop .row { grid-template-columns: minmax(0, 1fr); }
+.report .rows.shop .row:last-child { border-bottom: 0; }
+.report .rows.shop .row-value { font-family: var(--font-head); font-size: 14px; }
+.report .rows.happened .row { grid-template-columns: 132px minmax(0, 1fr); }
+.report .rows.happened .row-value { font-size: 15px; }
+
+.report .hint, .closing .hint {
+  margin-top: 10px;
+  font-family: var(--font-head);
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--mute);
+}
+.report .seen-shop .hint { margin: 0 0 4px; }
+/* The call failed: said in white, with a bar. Not pink; nobody raised an alarm. */
+.report .hint.failed { padding-left: 10px; border-left: 4px solid var(--paper); color: var(--paper); font-size: 16px; }
+/* A number was cut: the note that says so is marked like the cut itself. */
+.report .hint.cut { padding-left: 10px; border-left: 4px dotted var(--paper); color: var(--paper); }
+
+/* The question cards. */
+.report .cards { display: grid; gap: 12px; margin-top: 10px; }
+.report .card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 8px 12px;
+  padding: 12px 14px 14px;
+  box-shadow: inset 0 0 0 1px var(--paper);
+}
+.report .card[data-index] > * { grid-column: 1 / -1; }
+.report .card[data-index] > .card-id { grid-column: 1; }
+.report .card[data-index] > .card-type { grid-column: 2; }
+.report .card-id { font-family: var(--font-mono); font-size: 16px; }
+.report .card-type {
+  align-self: start;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 18px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  box-shadow: inset 0 0 0 1px var(--paper);
+}
+.report .card[data-type="other"] .card-type { box-shadow: inset 0 0 0 1px var(--mute); color: var(--mute); }
+.report .card-instructions { font-size: 18px; font-weight: 500; line-height: 1.3; }
+
+/* What each answer would mean. The side the answer fell on is in white with a
+   bar and written out in full. The others are one grey line each, their label
+   and as much of their wording as fits: eight kinds written out in full were
+   1200px of the drawer. Pointing at a line opens it. */
+.report .criteria { display: grid; gap: 6px; }
+.report .criterion { min-width: 0; padding-left: 10px; border-left: 4px solid var(--rule); color: var(--mute); }
+.report .criterion[data-picked="true"] { border-left-color: var(--paper); color: var(--paper); }
+.report .criterion[data-picked="false"] { border-left-color: var(--rule); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.report .criterion[data-picked="false"] .criterion-label,
+.report .criterion[data-picked="false"] .criterion-text { display: inline; }
+.report .criterion[data-picked="false"] .criterion-text { margin-left: 8px; }
+.report .criterion[data-picked="false"]:hover { white-space: normal; }
+.report .criterion-label {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+.report .criterion-castle { font-family: var(--font-head); font-size: 14px; font-weight: 600; letter-spacing: 0; }
+.report .criterion-text { font-size: 14px; line-height: 1.35; }
+
+/* The recorded answer, in its own digits. */
+.report .card-answer {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 30px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.report .card[data-type="choice"] .card-answer { font-size: 18px; line-height: 1.3; }
+.report .card[data-type="score"] .card-answer { font-size: 30px; }
+.report .card[data-failed="true"] { box-shadow: inset 0 0 0 1px var(--mute); }
+.report .card[data-failed="true"] .card-answer { font-size: 16px; color: var(--mute); }
+.report .card[data-failed="true"] .card-answer::after,
+.report .card[data-failed="true"] .card-answer::before { content: none; }
+.report .card[data-failed="false"] { box-shadow: inset 0 0 0 1px var(--paper); }
+
+/* A noul's answer is a place between no and yes: the number, and beside it a
+   bar filled up to the whole percent the answer has reached (data-pct, cut by
+   report.js, never rounded up). The two marks are the truth table's lines. */
+.report .card[data-type="noul"] .card-answer[data-pct] {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 14px;
+}
+.report .card[data-type="noul"] .card-answer[data-pct]::after {
+  content: "";
+  grid-column: 2;
+  grid-row: 1;
+  height: 18px;
+  background-color: var(--ink);
+  background-image:
+    linear-gradient(var(--paper), var(--paper)),
+    linear-gradient(var(--paper), var(--paper)),
+    linear-gradient(to right, var(--paper) calc(var(--pct, 0) * 1%), transparent 0);
+  background-repeat: no-repeat;
+  background-size: 2px 100%, 2px 100%, 100% 100%;
+  background-position:
+    calc(var(--line-unsure, -100) * 1%) 0,
+    calc(var(--line-alarm, -100) * 1%) 0,
+    0 0;
+  /* A mark shows black where the bar is filled and white where it is not. */
+  background-blend-mode: difference, difference, normal;
+  box-shadow: inset 0 0 0 1px var(--paper);
+}
+.report .card[data-type="noul"] .card-answer[data-pct]::before {
+  content: "no yes";
+  grid-column: 2;
+  grid-row: 2;
+  font-size: 13px;
+  line-height: 1.2;
+  color: var(--mute);
+  text-align: justify;
+  text-align-last: justify;
+}
+
+/* The kinds the lookout weighed, highest first. The first three are the ones
+   to read; the rest are listed small. */
+.report .probs {
+  list-style: none;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.report .prob { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
+.report .prob[data-top="true"] { font-size: 15px; }
+.report .prob[data-top="false"] { font-size: 13px; color: var(--mute); }
+.report .prob[data-top="true"] + .prob[data-top="false"] { margin-top: 4px; padding-top: 6px; border-top: 1px dashed var(--rule); }
+.report .prob-name { min-width: 0; overflow-wrap: anywhere; }
+.report .prob-value { flex: none; }
+
+/* The if-statement. The lines that ran are turned round, white on black
+   becoming black on white; the alarm branch runs in pink. */
+.report .code {
+  margin: 0;
+  padding: 10px 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+.report .line {
+  display: inline-block;
+  width: 100%;
+  padding: 1px 10px;
+}
+.report .line[data-branch="none"] { color: var(--paper); }
+.report .line[data-active="false"][data-branch="alarm"],
+.report .line[data-active="false"][data-branch="unsure"],
+.report .line[data-active="false"][data-branch="pass"],
+.report .line[data-active="false"][data-branch="silent"] { color: var(--mute); }
+.report .line[data-active="true"] { background: var(--paper); color: var(--ink); }
+.report .line[data-active="true"][data-branch="alarm"] { background: var(--pink); color: var(--ink); }
+.report .code-text { font-variant-numeric: tabular-nums; }
+/* What the line read from the recording, on a line of its own under it. */
+.report .code-note { display: block; padding-left: 2ch; color: var(--mute); }
+.report .line[data-branch="none"] .code-note { color: var(--mute); }
+.report .line[data-active="true"] .code-note { color: var(--ink); }
+
+/* The truth table. White and pink mean one thing here: this row fired. The
+   row that fired is turned round (pink for an alarm); every other row is
+   grey. The unsure middle keeps its mark, a hatched band and a dashed frame,
+   in the row's own colour: grey while it did not fire. */
+.report .truth-table { width: 100%; border-collapse: collapse; }
+.report .truth-table th {
+  padding: 4px 8px;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--mute);
+  border-bottom: 1px solid var(--paper);
+}
+.report .truth-row > td { padding: 8px; vertical-align: top; border-bottom: 1px solid var(--rule); }
+.report .truth-label { font-family: var(--font-mono); font-size: 14px; white-space: nowrap; }
+.report .truth-when { font-family: var(--font-mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+.report .truth-then { font-size: 14px; line-height: 1.35; }
+.report .truth-row[data-active="false"] { color: var(--mute); }
+.report .truth-row[data-active="true"] { background-color: var(--paper); color: var(--ink); }
+.report .truth-row[data-active="true"][data-row="alarm"] { background-color: var(--pink); }
+.report .truth-row[data-active="true"] .truth-label { font-weight: 700; }
+.report .truth-row[data-middle="false"] { background-image: none; }
+.report .truth-row[data-middle="true"] { outline-width: 2px; outline-style: dashed; outline-offset: -2px; }
+.report .truth-row[data-middle="true"] .truth-label {
+  padding-left: 22px;
+  background-repeat: no-repeat;
+  background-size: 12px 100%;
+}
+.report .truth-row[data-middle="true"][data-active="false"] { outline-color: var(--mute); color: var(--mute); }
+.report .truth-row[data-middle="true"][data-active="false"] .truth-label {
+  background-image: repeating-linear-gradient(135deg, var(--mute) 0 2px, transparent 2px 6px);
+}
+.report .truth-row[data-middle="true"][data-active="true"] { outline-color: var(--ink); color: var(--ink); }
+.report .truth-row[data-middle="true"][data-active="true"] .truth-label {
+  background-image: repeating-linear-gradient(135deg, var(--ink) 0 2px, transparent 2px 6px);
+}
+.report .truth-row[data-row="other"] { font-style: italic; }
+
+/* What came of it. */
+.report .result {
+  padding: 2px 0 2px 12px;
+  border-left: 5px solid var(--paper);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+/* Nobody looked: the bar is broken. */
+.report .result[data-result="skipped"],
+.report .result[data-result="none"],
+.report .result[data-result="other"] { border-left-style: dashed; }
+.report .why { margin-top: 8px; padding-left: 17px; font-size: 16px; }
+.report .rows.happened { margin-top: 12px; }
+
+/* The castle did not look at this visitor: no line ran and no row fired. */
+.report[data-looked="false"] .report-code,
+.report[data-looked="false"] .report-table { color: var(--mute); }
+.report[data-looked="false"] .line[data-branch="none"] { color: var(--mute); }
+.report[data-looked="true"] .report-code { color: var(--paper); }
+
+/* ------------------------------------------------------------ 7 closing card */
+
+/* Left the paper's numbers, right this round's own. They stand side by side
+   and are never mixed; a narrow window puts one above the other. */
+.closing {
+  display: grid;
+  grid-template-columns: minmax(380px, 30%) minmax(0, 1fr);
+  gap: 32px 48px;
+  align-items: start;
+  padding: 32px;
+  font-family: var(--font-head);
+  font-size: 16px;
+  line-height: 1.45;
+}
+@media (max-width: 1500px) { .closing { grid-template-columns: minmax(0, 1fr); } }
+.closing p, .closing ol { margin: 0; }
+.closing-paper, .closing-own { min-width: 0; }
+.closing-title { margin: 0 0 8px; font-size: 30px; font-weight: 600; line-height: 1.15; }
+
+.closing .paper-source { font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--mute); }
+.closing .paper-dataset { margin-top: 8px; font-size: 16px; }
+.closing .paper-table {
+  width: 100%;
+  margin-top: 16px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.closing .paper-table th {
+  padding: 6px 8px;
+  text-align: right;
+  font-family: var(--font-head);
+  font-size: 16px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--paper);
+}
+.closing .paper-table th:first-child, .closing .paper-table th:last-child { text-align: left; }
+.closing .paper-table th:last-child {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+.closing .paper-row > td { padding: 10px 8px; vertical-align: baseline; border-bottom: 1px solid var(--rule); }
+.closing .paper-label { font-size: 16px; }
+.closing .paper-value { font-family: var(--font-mono); font-size: 22px; text-align: right; white-space: nowrap; }
+/* The one the paper's table favours on this row is in white and underlined;
+   the other is grey. Neither is pink. */
+.closing .paper-value[data-ahead="true"] { color: var(--paper); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; }
+.closing .paper-value[data-ahead="false"] { color: var(--mute); }
+.closing .paper-where { font-family: var(--font-mono); font-size: 13px; color: var(--mute); }
+.closing .paper-notes { margin-top: 14px; padding-left: 20px; }
+.closing .paper-note { margin-top: 6px; font-size: 14px; line-height: 1.4; color: var(--mute); }
+
+.closing .own-source { font-size: 16px; }
+/* Said once and loudly: these castles are fixtures. */
+.closing .own-fixtures {
+  margin-top: 12px;
+  padding: 8px 12px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* Each table is headed by what its numbers are counted on. The recording's
+   bar is filled; the two from the game are outlined, so the two bases cannot
+   be taken for one. */
+.closing .own-base {
+  margin: 22px 0 0;
+  padding: 5px 10px;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.closing .own-base[data-base="recording"] { background: var(--paper); color: var(--ink); }
+.closing .own-base[data-base="visitors"],
+.closing .own-base[data-base="attackers"] { box-shadow: inset 0 0 0 2px var(--paper); }
+
+.closing .own-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.closing .own-table th {
+  padding: 8px 8px 6px;
+  max-width: 132px;
+  text-align: right;
+  vertical-align: bottom;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.25;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--mute);
+  border-bottom: 1px solid var(--paper);
+}
+.closing .own-table th:first-child { text-align: left; }
+.closing .own-table[data-base="recording"] th { border-bottom-style: solid; }
+.closing .own-table[data-base="visitors"] th,
+.closing .own-table[data-base="attackers"] th { border-bottom-style: double; border-bottom-width: 3px; }
+.closing .own-row[data-lookout-row="true"] > td {
+  padding: 8px;
+  text-align: right;
+  vertical-align: top;
+  border-bottom: 1px solid var(--rule);
+}
+.closing .own-row > td.own-lookout { text-align: left; white-space: nowrap; }
+.closing .own-lookout .lookout-name { font-size: 18px; }
+.closing .own-lookout .model-id { margin-left: 4px; }
+.closing .own-row[data-fixture="true"] .model-id { color: var(--mute); }
+/* A fallen castle: struck name, grey numbers. Its counts stop at its fall. */
+.closing .own-row[data-fell="true"] { color: var(--mute); }
+.closing .own-row[data-fell="true"] .lookout-name { text-decoration: line-through; text-decoration-thickness: 2px; }
+.closing .own-row[data-fell="false"] { color: var(--paper); }
+.closing .own-row td[data-alive="true"] { color: var(--paper); font-weight: 700; }
+.closing .own-row td[data-alive="false"] { color: var(--mute); }
+/* A look without a recorded price is not a free look. */
+.closing .unpriced {
+  display: block;
+  font-size: 13px;
+  color: var(--paper);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  white-space: normal;
+}
+.closing .hint { max-width: 96ch; }
+
+.closing .own-falls { margin-top: 24px; padding: 0; list-style: none; }
+.closing .own-fall {
+  margin-top: 8px;
+  padding: 4px 0 4px 12px;
+  border-left: 5px dashed var(--paper);
+  font-size: 17px;
+  line-height: 1.35;
+}
+
+/* ------------------------------------------------------------ 8 reduced motion */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---------------------------------------------------------- 9 noul bar widths */
+
+/* report.js writes the whole percent a noul has reached as data-pct. One rule
+   per value turns it into the bar's width, without a script. */
+.card-answer[data-pct="0"] { --pct: 0; } .card-answer[data-pct="1"] { --pct: 1; } .card-answer[data-pct="2"] { --pct: 2; } .card-answer[data-pct="3"] { --pct: 3; }
+.card-answer[data-pct="4"] { --pct: 4; } .card-answer[data-pct="5"] { --pct: 5; } .card-answer[data-pct="6"] { --pct: 6; } .card-answer[data-pct="7"] { --pct: 7; }
+.card-answer[data-pct="8"] { --pct: 8; } .card-answer[data-pct="9"] { --pct: 9; } .card-answer[data-pct="10"] { --pct: 10; } .card-answer[data-pct="11"] { --pct: 11; }
+.card-answer[data-pct="12"] { --pct: 12; } .card-answer[data-pct="13"] { --pct: 13; } .card-answer[data-pct="14"] { --pct: 14; } .card-answer[data-pct="15"] { --pct: 15; }
+.card-answer[data-pct="16"] { --pct: 16; } .card-answer[data-pct="17"] { --pct: 17; } .card-answer[data-pct="18"] { --pct: 18; } .card-answer[data-pct="19"] { --pct: 19; }
+.card-answer[data-pct="20"] { --pct: 20; } .card-answer[data-pct="21"] { --pct: 21; } .card-answer[data-pct="22"] { --pct: 22; } .card-answer[data-pct="23"] { --pct: 23; }
+.card-answer[data-pct="24"] { --pct: 24; } .card-answer[data-pct="25"] { --pct: 25; } .card-answer[data-pct="26"] { --pct: 26; } .card-answer[data-pct="27"] { --pct: 27; }
+.card-answer[data-pct="28"] { --pct: 28; } .card-answer[data-pct="29"] { --pct: 29; } .card-answer[data-pct="30"] { --pct: 30; } .card-answer[data-pct="31"] { --pct: 31; }
+.card-answer[data-pct="32"] { --pct: 32; } .card-answer[data-pct="33"] { --pct: 33; } .card-answer[data-pct="34"] { --pct: 34; } .card-answer[data-pct="35"] { --pct: 35; }
+.card-answer[data-pct="36"] { --pct: 36; } .card-answer[data-pct="37"] { --pct: 37; } .card-answer[data-pct="38"] { --pct: 38; } .card-answer[data-pct="39"] { --pct: 39; }
+.card-answer[data-pct="40"] { --pct: 40; } .card-answer[data-pct="41"] { --pct: 41; } .card-answer[data-pct="42"] { --pct: 42; } .card-answer[data-pct="43"] { --pct: 43; }
+.card-answer[data-pct="44"] { --pct: 44; } .card-answer[data-pct="45"] { --pct: 45; } .card-answer[data-pct="46"] { --pct: 46; } .card-answer[data-pct="47"] { --pct: 47; }
+.card-answer[data-pct="48"] { --pct: 48; } .card-answer[data-pct="49"] { --pct: 49; } .card-answer[data-pct="50"] { --pct: 50; } .card-answer[data-pct="51"] { --pct: 51; }
+.card-answer[data-pct="52"] { --pct: 52; } .card-answer[data-pct="53"] { --pct: 53; } .card-answer[data-pct="54"] { --pct: 54; } .card-answer[data-pct="55"] { --pct: 55; }
+.card-answer[data-pct="56"] { --pct: 56; } .card-answer[data-pct="57"] { --pct: 57; } .card-answer[data-pct="58"] { --pct: 58; } .card-answer[data-pct="59"] { --pct: 59; }
+.card-answer[data-pct="60"] { --pct: 60; } .card-answer[data-pct="61"] { --pct: 61; } .card-answer[data-pct="62"] { --pct: 62; } .card-answer[data-pct="63"] { --pct: 63; }
+.card-answer[data-pct="64"] { --pct: 64; } .card-answer[data-pct="65"] { --pct: 65; } .card-answer[data-pct="66"] { --pct: 66; } .card-answer[data-pct="67"] { --pct: 67; }
+.card-answer[data-pct="68"] { --pct: 68; } .card-answer[data-pct="69"] { --pct: 69; } .card-answer[data-pct="70"] { --pct: 70; } .card-answer[data-pct="71"] { --pct: 71; }
+.card-answer[data-pct="72"] { --pct: 72; } .card-answer[data-pct="73"] { --pct: 73; } .card-answer[data-pct="74"] { --pct: 74; } .card-answer[data-pct="75"] { --pct: 75; }
+.card-answer[data-pct="76"] { --pct: 76; } .card-answer[data-pct="77"] { --pct: 77; } .card-answer[data-pct="78"] { --pct: 78; } .card-answer[data-pct="79"] { --pct: 79; }
+.card-answer[data-pct="80"] { --pct: 80; } .card-answer[data-pct="81"] { --pct: 81; } .card-answer[data-pct="82"] { --pct: 82; } .card-answer[data-pct="83"] { --pct: 83; }
+.card-answer[data-pct="84"] { --pct: 84; } .card-answer[data-pct="85"] { --pct: 85; } .card-answer[data-pct="86"] { --pct: 86; } .card-answer[data-pct="87"] { --pct: 87; }
+.card-answer[data-pct="88"] { --pct: 88; } .card-answer[data-pct="89"] { --pct: 89; } .card-answer[data-pct="90"] { --pct: 90; } .card-answer[data-pct="91"] { --pct: 91; }
+.card-answer[data-pct="92"] { --pct: 92; } .card-answer[data-pct="93"] { --pct: 93; } .card-answer[data-pct="94"] { --pct: 94; } .card-answer[data-pct="95"] { --pct: 95; }
+.card-answer[data-pct="96"] { --pct: 96; } .card-answer[data-pct="97"] { --pct: 97; } .card-answer[data-pct="98"] { --pct: 98; } .card-answer[data-pct="99"] { --pct: 99; }
+.card-answer[data-pct="100"] { --pct: 100; }

@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Siege: panels</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=VT323&family=Fragment+Mono&family=Inter+Tight:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../board.css">
+<style>
+  /* Only what this check page needs around the panels. Nothing here styles a panel. */
+  .board-page { min-height: 0; }
+  .lab-h {
+    margin: 28px 16px 8px; font-family: var(--font-mono); font-size: 13px; font-weight: 400;
+    letter-spacing: 0.06em; text-transform: uppercase; color: var(--mute);
+  }
+  .lab-flat { display: flex; align-items: flex-start; gap: 0; }
+  /* The drawer laid flat, so a screenshot shows a report from top to bottom. */
+  .lab-flat .board-drawer { position: static; transform: none; visibility: visible; flex: none; overflow: visible; border-right: 2px solid var(--paper); }
+  /* Laid flat there is nothing to scroll under the head. */
+  .lab-flat .board-drawer-head { position: static; }
+  .lab-plates { display: flex; flex-wrap: wrap; gap: 16px; padding: 0 16px; }
+  #err { margin: 16px; padding: 8px 12px; font-family: var(--font-mono); font-size: 14px; white-space: pre-wrap; border: 2px solid var(--paper); }
+  #err:empty { display: none; }
+</style>
+</head>
+<body>
+<!--
+  The panels of the siege page on the fixture round, to look at board.css.
+  Served from the repo root:
+
+    /siege/lab/panels.html                 everything, one under the other
+    /siege/lab/panels.html?show=score      the page: the controls bar, the stage with its plates, the scoreboard; then plates and scoreboard at three moments
+    /siege/lab/panels.html?show=page       the page alone, as a window shows it
+    /siege/lab/panels.html?show=report     three reports laid flat: an alarm, an unsure one, a look that could not be paid
+    /siege/lab/panels.html?show=report2    three more: a failed call, a false alarm, a visitor after the castle fell
+    /siege/lab/panels.html?show=closing    the closing card
+    /siege/lab/panels.html?show=drawer     the page with the report drawer open beside it
+    /siege/lab/panels.html?t=45            the page at second 45 (t=end: the last moment; default: the middle), standing still
+    /siege/lab/panels.html?play=1          start the clock running
+    /siege/lab/panels.html?dial=4          the lookouts 4 times slower (0.25, 0.5, 1, 2 or 4, as on the bar)
+    /siege/lab/panels.html?selected=fixture-slow   which castle's row is marked (default: the first; with the drawer open, the report's)
+    /siege/lab/panels.html?jump=code       with show=drawer: press that jump button of the drawer's head
+    /siege/lab/panels.html?round=fixture   which folder under recordings/
+    /siege/lab/panels.html?unpriced=12     take the price off that many of the first lookout's answers, to see the unpriced note
+    /siege/lab/panels.html?focus=.ctl-button   focus the first element that matches, to see the focus ring
+
+  Nothing here is written by hand that the page will not write itself: the bar
+  is src/controls.js mountControls(), with its keys and its dial; the
+  scoreboard and the plates are src/panel.js; the drawer is src/panel.js
+  mountDrawer(); the reports and the closing card are src/report.js. The bar
+  on top is live: play, jump, turn the dial, and the plates and the scoreboard
+  follow the clock. The stage is a blank canvas: this page checks panels, not
+  the board.
+-->
+<p id="err"></p>
+<div id="root"></div>
+<script type="module">
+import { CONFIG } from "../src/config.js";
+import { buildRound, loadRound } from "../src/load.js";
+import { buildShow, frameAt } from "../src/anim.js";
+import { renderClosing, reportFor, summarise } from "../src/report.js";
+import { PAPER } from "../src/paper.js";
+import { mountDrawer, mountScoreboard, renderNameplate, scoreModel } from "../src/panel.js";
+import { LATENCY_STEPS, apply, attackTimes, createClock, forShow, mountControls, reresolve, seek, tick, toggle } from "../src/controls.js";
+
+const params = new URLSearchParams(location.search);
+const show = params.get("show") ?? "all";
+const wants = (name) => show === "all" || show === name;
+const root = document.getElementById("root");
+
+const make = (tag, className, html) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (html !== undefined) node.innerHTML = html;
+  root.append(node);
+  return node;
+};
+const heading = (text) => {
+  const node = make("h2", "lab-h");
+  node.textContent = text;
+  return node;
+};
+
+try {
+  const config = CONFIG;
+  let loaded = await loadRound("", params.get("round") ?? "fixture", { config });
+
+  // ?unpriced=N: the same round with the price taken off N answers of the
+  // first lookout, rebuilt from texts the way load.js builds it. A check of
+  // the unpriced note; the recording on disk is not touched.
+  const unpriced = Number(params.get("unpriced") ?? 0);
+  if (unpriced > 0) {
+    const first = loaded.lookouts[0];
+    const jsonl = (rows) => rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
+    const scenarioText = await (await fetch(`/scenarios/${loaded.meta.scenario_file.split("/").pop()}`, { cache: "no-store" })).text();
+    const recordings = {};
+    for (const model of loaded.meta.models) {
+      const answers = loaded.answersByModel[model.name];
+      if (!answers) continue;
+      recordings[model.file] = jsonl(
+        answers.map((answer, index) => {
+          if (model.name !== first.name || index >= unpriced) return answer;
+          const { cost_usd: _dropped, ...rest } = answer;
+          return rest;
+        }),
+      );
+    }
+    loaded = await buildRound(loaded.meta, scenarioText, recordings, config, loaded.questions);
+  }
+
+  // The round as the dial has it: resolved again by controls.js reresolve().
+  const asked = Number(params.get("dial") ?? 1);
+  let step = LATENCY_STEPS.includes(asked) ? asked : 1;
+  let stage = reresolve(loaded, step, config);
+  const stageConfig = () => ({ ...config, latencyScale: step });
+  const modelAt = (t) => scoreModel(frameAt(stage.show, t), loaded, { latencyScale: step, config, round: stage.round });
+  const mid = stage.show.duration / 2;
+  const report = (lookout, eventId) => reportFor(loaded, lookout, eventId, { round: stage.round, config: stageConfig() });
+  const pick = (test) => stage.round.timeline.find(test);
+
+  if (wants("score") || show === "page" || show === "drawer") {
+    // The page as the real one is laid out: bar, stage with plates, scoreboard,
+    // and the drawer after them.
+    const page = make("main", "board-page");
+    const drawerBox = make("aside", "board-drawer");
+    let selected = params.get("selected") ?? loaded.lookouts[0].name;
+    const drawer = mountDrawer(drawerBox, {
+      config,
+      onClose: () => {
+        selected = null;
+        draw();
+      },
+    });
+
+    const startAt = params.get("t") === "end" ? stage.show.duration : Number(params.get("t") ?? mid);
+    let clock = seek(createClock(stage.show), Number.isFinite(startAt) ? startAt : mid);
+    if (params.get("play") === "1") clock = toggle(clock);
+    let times = attackTimes(stage.show, loaded.events);
+
+    const bar = mountControls(page, {
+      getClock: () => clock,
+      getShow: () => stage.show,
+      latencyScale: step,
+      onAction: (action) => {
+        clock = apply(clock, action, times);
+        draw();
+      },
+      onLatency: (next) => {
+        stage = reresolve(loaded, next, config);
+        step = next;
+        clock = forShow(clock, stage.show);
+        times = attackTimes(stage.show, loaded.events);
+        draw();
+      },
+    });
+    page.insertAdjacentHTML(
+      "beforeend",
+      `<div class="board-stage"><canvas class="stage" width="960" height="540"></canvas><div class="board-plates"></div></div>` +
+        `<div class="board-score"></div>`,
+    );
+    const plates = page.querySelector(".board-plates");
+    const board = mountScoreboard(page.querySelector(".board-score"));
+    const round = `round ${loaded.meta.round}, ${String(loaded.meta.created).slice(0, 10)}, our own test set`;
+    let platesShown = null;
+    function draw() {
+      const frame = frameAt(stage.show, clock.t);
+      const model = scoreModel(frame, loaded, { latencyScale: step, config, round: stage.round });
+      bar.update(clock, frame);
+      board.update(model, { selected, round });
+      const html = model.rows
+        .map((row, index) => renderNameplate(row).replace('<div class="np"', `<div class="np" style="left:${2 + (index % 2) * 60}%;top:${4 + Math.floor(index / 2) * 52}%"`))
+        .join("");
+      if (html !== platesShown) plates.innerHTML = platesShown = html;
+    }
+    draw();
+    let last = performance.now();
+    const loop = (now) => {
+      const before = clock;
+      clock = tick(clock, (now - last) / 1000);
+      last = now;
+      if (clock.t !== before.t || clock.paused !== before.paused) draw();
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+
+    if (show === "drawer") {
+      const alarm = pick((outcome) => outcome.decision?.action === "alarm" && outcome.result === "stopped");
+      selected = alarm.model;
+      drawer.open(report(alarm.model, alarm.eventId));
+      draw();
+      const jump = params.get("jump");
+      if (jump) [...drawerBox.querySelectorAll(".drawer-jump")].find((button) => button.dataset.jump === jump)?.click();
+    }
+  }
+
+  if (wants("score")) {
+    heading("nameplates: at the start, mid-round, at the end");
+    for (const t of [0, mid, stage.show.duration]) {
+      make("div", "lab-plates", modelAt(t).rows.map(renderNameplate).join(""));
+    }
+    for (const [label, t] of [["scoreboard at t = 0", 0], [`scoreboard mid-round, t = ${mid.toFixed(1)} s`, mid], ["scoreboard at the end", stage.show.duration]]) {
+      heading(label);
+      mountScoreboard(make("div", "board-score")).update(modelAt(t));
+    }
+    heading("the page's own notes");
+    make("p", "board-note").textContent = "fixture-ghost has no recording (fixture-ghost.jsonl), so it has no castle.";
+    make("p", "board-note").dataset.kind = "error";
+    root.lastChild.textContent = 'Round "fixture": this is what a refused round looks like.';
+  }
+
+  // Reports laid flat side by side, each in a drawer of its own with its head.
+  const flat = (title, picks) => {
+    heading(title);
+    const row = make("div", "lab-flat");
+    for (const outcome of picks.filter(Boolean)) {
+      const box = document.createElement("aside");
+      box.className = "board-drawer";
+      row.append(box);
+      mountDrawer(box, { config }).open(report(outcome.model, outcome.eventId));
+    }
+  };
+  if (wants("report")) {
+    flat("reports: an alarm that stopped the attacker, an unsure look, a look the castle could not pay for", [
+      pick((outcome) => outcome.decision?.action === "alarm" && outcome.result === "stopped"),
+      pick((outcome) => outcome.decision?.action === "unsure"),
+      pick((outcome) => outcome.result === "skipped"),
+    ]);
+  }
+  if (wants("report2")) {
+    const fallen = loaded.lookouts.find((lookout) => stage.round.castles[lookout.name]?.alive === false);
+    flat("reports: a failed call, a false alarm, a visitor after the castle fell", [
+      pick((outcome) => outcome.decision?.action === "silent"),
+      pick((outcome) => outcome.result === "turned_away_festival") ?? pick((outcome) => outcome.result === "false_alarm"),
+      fallen ? { model: fallen.name, eventId: loaded.events[loaded.events.length - 1].id } : null,
+    ]);
+  }
+
+  if (wants("closing")) {
+    heading("the closing card");
+    make("div", "board-closing", renderClosing({ paper: PAPER, summary: summarise(loaded, { round: stage.round }), meta: loaded.meta }));
+  }
+  // ?focus=<selector>: focus that control, to look at the focus ring.
+  if (params.get("focus")) document.querySelector(params.get("focus"))?.focus();
+} catch (error) {
+  document.getElementById("err").textContent = String(error?.stack ?? error);
+}
+</script>
+</body>
+</html>
