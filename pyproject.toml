@@ -9,6 +9,7 @@ dependencies = [
     "google-genai>=3.6.1",
     "httpx2>=2.16.2",
     "openai>=3.60.0",
+    "scikit-learn>=1.9.1",
     "typesafe-sdk>=0.7.6",
 ]
 

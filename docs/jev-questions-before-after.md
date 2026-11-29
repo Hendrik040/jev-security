@@ -224,3 +224,37 @@ Gemini $1,651 and 2.42 s): Gemini is a little more accurate, Jev is about 20
 times faster and about 22 times cheaper. Jev v2 closes most of the accuracy gap
 on visible attacks and probes. Per-million costs are list price times the
 recorded tokens; latency is measured from this machine.
+
+### The paper's low-data Random Forest on the same sample
+
+`recorder/rf_csic.py`, as in the paper: 100 trees, k labelled requests per class
+(k = 1, 2, 4, 8; three seeds, nested), plus one forest on the whole labelled
+pool ("all": 36,000 normal training requests and the 24,915 anomalous ones not
+in the test sample). Features are plain request statistics (lengths, character
+counts, method, file extension); no attack words are written in. Threshold 0.5.
+F1 is for the anomalous class, so the 99 requests with nothing visible count as
+misses for every arm.
+
+| Arm | Visible attacks (32) | Probes (19) | Nothing visible (99) | False alarms (150) | F1 | Per decision |
+|---|---|---|---|---|---|---|
+| Random Forest, k=1 (mean of 3) | 13.7 | 3.0 | 31.7 | 18.7 | 0.40 (0.17 to 0.67) | 0.05 ms, local |
+| Random Forest, k=8 (mean of 3) | 26.0 | 5.3 | 59.7 | 37.7 | 0.65 | 0.05 ms, local |
+| Random Forest, all labels | 32 | 19 | 92 | 6 | 0.96 | 0.05 ms, local |
+| Jev v1 | 28 | 0 | 12 | 0 | 0.42 | 62 ms |
+| Jev v2 | 29 | 17 | 19 | 0 | 0.61 | 61 ms |
+| Gemini 3.6 Flash | 31 | 19 | 26 | 1 | 0.67 | 1.23 s |
+
+How to read it:
+
+* With a handful of labels, the forest guesses: it swings from F1 0.17 to 0.67
+  between seeds and raises a false alarm on a quarter of normal requests at
+  k=8. Jev and Gemini, with no labelled examples at all, raise almost none. That
+  is the paper's point about label-scarce detection.
+* With 60,000 labels the forest wins outright, including on the 92 requests a
+  person cannot see anything wrong with: it has learned how this data set's
+  anomalies were made (renamed and altered parameters of one shop). A forest
+  needs that labelled history from your own traffic first; a System One model
+  can start on day one and be shaped by its questions.
+* The F1 column punishes every judge that only calls what it can see. On
+  visible attacks and probes the three judging models are close, and only Jev
+  is fast and cheap enough to ask about every request.

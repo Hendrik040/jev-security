@@ -51,3 +51,11 @@ def test_a_sample_is_fixed_by_its_seed_and_carries_neutral_counts():
     assert [e.to_json() for e in one] == [e.to_json() for e in two]
     assert [e.truth for e in one].count("normal") == 3 and [e.truth for e in one].count("anomalous") == 3
     assert all(e.facts == NEUTRAL_FACTS for e in one)
+
+
+def test_random_forest_features_are_numbers_of_one_fixed_length():
+    from recorder.rf_csic import features
+
+    get, post = parse_requests(RAW)
+    assert len(features(get)) == len(features(post)) > 20
+    assert all(isinstance(x, float) for x in features(post))
