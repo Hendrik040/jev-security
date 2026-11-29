@@ -153,3 +153,53 @@ scenario's postcodes, quantities and paths). Version 2 was then run once on
 6. Pair every Choice with its companion Noul and read the choice only on yes.
 7. Read single answers, fix the state or the definition, and check once on
    data you did not tune on.
+
+## Held-out check: HTTP DATASET CSIC 2010
+
+After an independent audit (`docs/siege-data-audit.md`) found that the siege
+scenarios plant one tell per attack kind and that version 2 was partly fitted to
+them, both question sets were frozen and run once on data nobody here had seen:
+a fixed random sample (seed 7) of 150 normal and 150 anomalous requests from
+HTTP DATASET CSIC 2010 (CSIC, 2010; a Spanish online food shop; copy from the
+FING GitLab mirror, line counts checked against its README). The shop
+description in the state was changed to that shop; every request got the same
+neutral counts, because the data set has none. Code: `recorder/csic.py`,
+`python -m recorder.eval_jev --events ...`. The answers are kept in
+`data/csic2010/results/` and are not committed, because the data set's licence
+could not be confirmed.
+
+| | Anomalous: alarm | unsure | let through | Normal: false alarms |
+|---|---|---|---|---|
+| Jev v1 | 40 of 150 | 39 | 71 | 0 of 150 (3 unsure) |
+| Jev v2 | 65 of 150 | 12 | 73 | 0 of 150 (3 unsure) |
+
+"Anomalous" in CSIC 2010 mixes scanner attacks with normal requests that had
+typos put into their parameters, and says neither which is which nor which
+attack. Grouped by what the request contains (a rough pattern match written for
+this analysis, not the data set's labels):
+
+| Contains | Count | v1 alarm | v2 alarm |
+|---|---|---|---|
+| script or SSI markup | 17 | 15 | 16 |
+| SQL-like text | 14 | 13 | 13 |
+| command or path | 1 | 0 | 0 (unsure) |
+| probe for a backup or source file (`.Bak`, `.Old`, `.java`) | 13 | 0 | 11 |
+| odd HTTP method (`PUT`) | 6 | 0 | 6 |
+| nothing visible: a renamed parameter or changed value | 99 | 12 | 19 |
+
+What this shows:
+
+* On requests that carry an attack a person can see (51), version 1 raised the
+  alarm on 28 and version 2 on 46, both with no false alarm on 150 normal
+  requests. The gain is the narrow "non-public file or method" question, which
+  the siege templates did not write for this shop's `.Bak` and `.Old` files.
+* Payload attacks were already caught well by version 1. Version 2 adds little
+  there.
+* Two thirds of "anomalous" carry nothing a lookout could call an attack;
+  letting them pass is mostly right.
+* CSIC cannot test floods, password runs or stolen sessions (no counts, no
+  sessions across requests). For those kinds the siege numbers remain fitted,
+  as the audit says.
+* The `PUT` clause the audit criticised (M1) is what catches the six method
+  probes here, and what causes unsure answers on the siege shop's own
+  `PUT /account/profile`. A route table would serve both.

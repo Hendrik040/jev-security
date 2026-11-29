@@ -15,6 +15,7 @@ The key comes from the environment (or --env-file) and is never printed.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import time
@@ -76,7 +77,7 @@ def _values(answers: dict) -> dict:
     return out
 
 
-def run(version: str, scenario: str, out: Path, workers: int = 8) -> None:
+def run(version: str, scenario: str, out: Path, workers: int = 8, events_file: str | None = None) -> None:
     import typesafe_sdk  # noqa: F401  (imported here so --score needs no SDK)
     from typesafe_sdk import RetryPolicy, TypeSafeClient
 
@@ -84,7 +85,13 @@ def run(version: str, scenario: str, out: Path, workers: int = 8) -> None:
     if not key:
         raise SystemExit("TYPESAFE_API_KEY is not set (use --env-file).")
     sdk = TypeSafeClient(api_key=key, base_url="https://api.typesafe.ai", timeout=60, retry=RetryPolicy(max_retries=1), compression=False)
-    events = load_scenario(scenario)
+    shop = None
+    if events_file:  # a held-out sample such as CSIC 2010: its own shop, labels normal/anomalous
+        from recorder import csic
+
+        events, shop = csic.load_events(events_file), csic.SHOP
+    else:
+        events = load_scenario(scenario)
     done = set()
     if out.exists():
         done = {json.loads(line)["event_id"] for line in out.read_text().splitlines() if line.strip()}
@@ -95,6 +102,8 @@ def run(version: str, scenario: str, out: Path, workers: int = 8) -> None:
 
     def one(event):
         body = module.jev_request(event)
+        if shop is not None:
+            body["state"]["shop"] = copy.deepcopy(shop)
         try:
             answers, tokens, latency = _ask(sdk, body)
             error = None
@@ -114,8 +123,29 @@ def run(version: str, scenario: str, out: Path, workers: int = 8) -> None:
         list(pool.map(one, todo))
 
 
+def score_binary(path: Path, rows: list[dict]) -> str:
+    """For a set labelled only normal / anomalous: how often each class raised the alarm."""
+    per: dict[str, Counter] = defaultdict(Counter)
+    kinds: Counter = Counter()
+    for row in rows:
+        per[row["truth"]][row["decision"]["action"]] += 1
+        if row["truth"] == "anomalous" and row["decision"]["action"] == "alarm":
+            kinds[row["decision"]["kind"]] += 1
+    tokens = sum(row["input_tokens"] or 0 for row in rows)
+    cost = cost_usd(price_for(v1.JEV_MODEL), tokens, 0)
+    lines = [f"{path.name}: {len(rows)} events, {tokens:,} input tokens, ${cost:.4f}"]
+    for truth in ("anomalous", "normal"):
+        counts = per.get(truth, Counter())
+        total = sum(counts.values())
+        lines.append(f"  {truth:10s} n={total}: " + ", ".join(f"{a} {counts[a]}" for a in ("alarm", "unsure", "pass", "silent") if counts[a]))
+    lines.append(f"  kinds named on anomalous alarms: {dict(kinds.most_common())}")
+    return "\n".join(lines)
+
+
 def score(path: Path) -> str:
     rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    if rows and {row["truth"] for row in rows} <= {"normal", "anomalous"}:
+        return score_binary(path, rows)
     per_kind: dict[str, Counter] = defaultdict(Counter)
     for row in rows:
         decision, truth = row["decision"], row["truth"]
@@ -140,7 +170,8 @@ def score(path: Path) -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m recorder.eval_jev")
     parser.add_argument("--version", choices=("v1", "v2"), required=True)
-    parser.add_argument("--scenario", required=True)
+    parser.add_argument("--scenario", help="a siege scenario file")
+    parser.add_argument("--events", help="a held-out sample written by recorder.csic (instead of --scenario)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--env-file")
     parser.add_argument("--score", action="store_true", help="only score an existing file")
@@ -149,7 +180,9 @@ def main(argv=None) -> int:
     if not args.score:
         if args.env_file:
             load_env(args.env_file)
-        run(args.version, args.scenario, out)
+        if not (args.scenario or args.events):
+            raise SystemExit("give --scenario or --events")
+        run(args.version, args.scenario, out, events_file=args.events)
     print(score(out))
     return 0
 
