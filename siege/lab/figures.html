@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Siege figures</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --pink: #F386A1; --wood: #B0763A; --steel: #7FA6C6; --cloth: #6FA86E; --flame: #FFC233; --mute: #9a9a9a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #000; color: #fefefe; font: 12px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  .sheet { width: 1920px; padding: 14px 16px 60px; margin: 0 auto; }
+  header { display: flex; align-items: baseline; gap: 14px; margin-bottom: 4px; }
+  h1 { font: 600 14px/20px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.06em; text-transform: uppercase; margin: 0; }
+  h1 b { background: var(--pink); color: #000; padding: 1px 7px; font-weight: 600; }
+  header nav { margin-left: auto; color: var(--mute); }
+  header nav a { color: var(--mute); margin-left: 10px; text-decoration: none; }
+  header nav a.on { color: #fefefe; box-shadow: 0 1px 0 #fefefe; }
+  .key { color: var(--mute); margin: 0 0 6px; max-width: 170ch; }
+  .key i { display: inline-block; width: 10px; height: 10px; margin: 0 5px -1px 12px; }
+  section { margin-top: 22px; }
+  h2 { font: 600 12px/18px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.08em; text-transform: uppercase; margin: 0 0 6px; }
+  h2 span { color: var(--mute); font-weight: 400; letter-spacing: 0; text-transform: none; margin-left: 10px; }
+  .strip { position: relative; margin-bottom: 4px; }
+  .strip canvas { display: block; image-rendering: pixelated; }
+  .rail { position: relative; height: 30px; }
+  .rail.one { height: 16px; }
+  .rail span { position: absolute; top: 2px; transform: translateX(-50%); white-space: nowrap; text-align: center; font-size: 10px; line-height: 12px; color: var(--mute); }
+  .rail span b { display: block; color: #fefefe; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+  .rail span.hot b { color: var(--pink); }
+  .rail span.dim b { color: var(--mute); }
+  .row-name { position: absolute; left: 0; top: 2px; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; background: #fefefe; color: #000; padding: 0 5px; }
+  .box1 { display: flex; gap: 24px; align-items: flex-start; }
+  #bench { white-space: pre; color: #fefefe; margin: 10px 0 0; }
+  #bench:empty { display: none; }
+</style>
+</head>
+<body>
+<!--
+  The figure sheet: every figure of siege/src/figures.js, drawn by drawFigure()
+  and shown through present() on black, the way the board will show them.
+
+    /siege/lab/figures.html                 everything, moving
+    /siege/lab/figures.html?t=1.5           the moment t = 1.5 s, drawn once
+    /siege/lab/figures.html?only=poses      one section: lineup, poses, called, garrison, pairs, crowd, box, flat
+    /siege/lab/figures.html?ids=ram,scouts  only these figures in the poses section
+    /siege/lab/figures.html?z=4             screen pixels per stage pixel in sections 1 to 5 and 7 (default 2)
+    /siege/lab/figures.html?bench=1         time present() for 960 x 540 and 200 figures, into #bench
+
+  Sections 1 to 6 are at 2x, as on the projector. Section 7 is at 1x: one
+  territory of 480 x 270 as it looks from the back of the room. Section 8 is
+  the solid-silhouette test: each figure filled with one flat colour.
+
+  Section 4 ends with the garrison's riders against a line 42 up, the gate's
+  arch: on the way and at rest they pass under it with all they carry.
+
+  Two figures have a place of their own and get it wherever they are shown
+  with scenery: def_archers stand on top of the wall (sy is the wall's top
+  row), the portcullis hangs in a gate arch (sy is the threshold).
+-->
+<div class="sheet">
+  <header>
+    <h1><b>the siege</b> figures</h1>
+    <nav id="nav"></nav>
+  </header>
+  <p class="key">
+    black, white and four materials:
+    <i style="background:var(--wood)"></i>wood
+    <i style="background:var(--steel)"></i>steel
+    <i style="background:var(--cloth)"></i>cloth, the castle's own and the harmless
+    <i style="background:var(--flame)"></i>flame
+    <i style="background:var(--pink)"></i>pink: the lookout called this body out, and nothing else
+  </p>
+  <pre id="bench"></pre>
+  <main id="main"></main>
+</div>
+<script type="module">
+import { PALETTE, FIGURE_IDS, FIGURES, drawFigure, present } from "../src/figures.js";
+
+const query = new URLSearchParams(location.search);
+const FROZEN = query.has("t") ? Number(query.get("t")) || 0 : null;
+const ONLY = query.get("only") ? query.get("only").split(",") : null;
+const Z = Math.max(1, Math.min(8, Number(query.get("z")) || 2));
+const IDS_FILTER = query.get("ids") ? query.get("ids").split(",") : null;
+
+const LABEL = {
+  scouts: "port scan", swarm: "ddos", ram: "flood, one source", knights: "password guessing",
+  ladder_crew: "sql injection", archers: "cross-site scripting", impostor: "stolen session",
+  catapult: "remote code execution", villager: "ordinary visitor", festival: "harmless sale crowd",
+  patrol: "rides out to the scouts", barricade: "stakes on the approach", brace: "shores the gate",
+  portcullis: "the gate's grille", def_archers: "archers on the wall", shields: "shields in the court",
+  mason: "repairs a breach", gatekeeper: "guard at the gate", sortie: "rides out to the engine",
+  lone_scout: "sent to look", king: "the king",
+};
+const VISITORS = FIGURE_IDS.filter((id) => FIGURES[id].role !== "defender");
+const DEFENDERS = FIGURE_IDS.filter((id) => FIGURES[id].role === "defender");
+const ATTACKERS = FIGURE_IDS.filter((id) => FIGURES[id].role === "attacker");
+const DRAWN = FIGURE_IDS.filter((id) => !FIGURES[id].placeholder);
+const SCALE = { soldier: 28, wall: 34, gate: 42, tower: 56 };
+// The king's two other states are drawn by drawFigure but are not in FIGURES. Their boxes, for this sheet
+// only, are measured from what drawFigure hands to a context that does nothing but note it (a pose has one
+// box for all its frames).
+const HIDDEN = {
+  king_hurt: { role: "defender", poses: { walk: { frames: 2, fps: 1 }, stand: { frames: 2, fps: 1 }, act: { frames: 2, fps: 1 } } },
+  king_down: { role: "defender", poses: { walk: { frames: 2, fps: 0.8 }, stand: { frames: 2, fps: 0.8 }, act: { frames: 2, fps: 0.8 } } },
+};
+for (const [id, F] of Object.entries(HIDDEN)) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const note = { drawImage(c, x, y) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + c.width - 1); y1 = Math.max(y1, y + c.height - 1); } };
+  for (const pose of Object.keys(F.poses)) drawFigure(note, 0, 0, id, { pose });
+  Object.assign(F, { w: x1 - x0 + 1, h: y1 - y0 + 1, ax: -x0, ay: -y0 });
+}
+const BOX = (id) => FIGURES[id] || HIDDEN[id];
+LABEL.king_hurt = "the king, hurt";
+LABEL.king_down = "the king, down";
+
+const grey = (v) => { const c = Math.round(Math.max(0, Math.min(1, v)) * 255); return `rgb(${c},${c},${c})`; };
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+const main = document.getElementById("main");
+const painters = [];
+
+/** One canvas of W x H stage pixels shown at zoom, with a rail of labels under it. */
+function strip(parent, W, H, zoom, rail = "rail") {
+  const box = el("div", "strip");
+  const canvas = el("canvas");
+  canvas.width = W; canvas.height = H;
+  canvas.style.width = W * zoom + "px"; canvas.style.height = H * zoom + "px";
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = false;
+  const r = el("div", rail);
+  r.style.width = W * zoom + "px";
+  box.append(canvas, r);
+  parent.append(box);
+  return {
+    ctx, W, H,
+    label(x, head, sub, cls) {
+      const s = el("span", cls);
+      s.style.left = x * zoom + "px";
+      s.append(el("b", null, head));
+      if (sub) s.append(sub);
+      r.append(s);
+    },
+    name(text) { r.append(el("div", "row-name", text)); },
+  };
+}
+
+function section(key, title, note) {
+  if (ONLY && !ONLY.includes(key)) return null;
+  const s = el("section");
+  s.id = key;
+  const h = el("h2", null, title);
+  if (note) h.append(el("span", null, note));
+  s.append(h);
+  main.append(s);
+  return s;
+}
+
+/** A painter draws one strip for the moment t; it is cleared to black first and dithered after. */
+function paint(st, fn) {
+  painters.push((t) => {
+    const { ctx, W, H } = st;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, W, H);
+    fn(ctx, t);
+    present(ctx, W, H);
+  });
+}
+
+// ---- the scale props: a stretch of wall 34 high and a gate arch 42 high, in the kit's flat greys
+function wall(ctx, x0, x1, ground, gateX) {
+  // top line, merlons and a faint face: enough to measure against, quiet enough to judge figures on
+  const top = ground - SCALE.wall;
+  ctx.fillStyle = grey(0.0625);
+  ctx.fillRect(x0, top, x1 - x0, SCALE.wall);
+  ctx.fillStyle = grey(1);
+  ctx.fillRect(x0, top, x1 - x0, 1);
+  for (let x = x0; x < x1; x += 12) { ctx.fillRect(x, top - 4, 6, 1); ctx.fillRect(x, top - 4, 1, 4); ctx.fillRect(x + 5, top - 4, 1, 4); }
+  if (gateX != null) gate(ctx, gateX, ground);
+}
+function gate(ctx, cx, ground, w = 26) {
+  const top = ground - SCALE.gate;
+  ctx.fillStyle = grey(1);
+  ctx.fillRect(cx - w / 2 - 3, top - 5, w + 6, SCALE.gate + 5);
+  ctx.fillStyle = "#000";
+  ctx.fillRect(cx - w / 2 - 2, top - 4, w + 4, 4);
+  ctx.fillRect(cx - w / 2, top + 8, w, SCALE.gate - 8);
+  // a round head on the opening: its crown is the gate's 42
+  for (let i = 0; i < w; i++) {
+    const u = (i + 0.5 - w / 2) / (w / 2), rise = Math.round(Math.sqrt(Math.max(0, 1 - u * u)) * 8);
+    ctx.fillRect(cx - w / 2 + i, top + 8 - rise, 1, rise);
+  }
+}
+/**
+ * Where a figure stands when there is scenery: draws what it needs under it (a stretch of wall for the wall
+ * archers, a gate arch for the grille) and returns the sy to draw it at.
+ */
+function post(ctx, id, x, ground, stub) {
+  if (id === "def_archers") {
+    if (!stub) return ground - SCALE.wall;
+    ctx.fillStyle = grey(0.0625);
+    ctx.fillRect(x - 26, ground - SCALE.wall, 52, SCALE.wall);
+    ctx.fillStyle = grey(1);
+    ctx.fillRect(x - 26, ground - SCALE.wall, 52, 1);
+    ctx.fillRect(x - 26, ground - SCALE.wall, 1, SCALE.wall);
+    ctx.fillRect(x + 25, ground - SCALE.wall, 1, SCALE.wall);
+    return ground - SCALE.wall;
+  }
+  if (id === "portcullis") gate(ctx, x, ground, 22);
+  return ground;
+}
+function groundLine(ctx, x0, x1, y) {
+  ctx.fillStyle = grey(1);
+  ctx.fillRect(x0, y + 1, x1 - x0, 1);
+}
+
+// ---------------------------------------------------------------- 1 line-up
+{
+  const s = section("lineup", "1 Line-up", `every id at ${Z}x, a wall of ${SCALE.wall} and a gate of ${SCALE.gate} stage pixels behind; a foot soldier is ${SCALE.soldier} with his helmet`);
+  if (s) for (const [name, ids] of [["visitors", VISITORS], ["defenders", DEFENDERS]]) {
+    const GAP = 10, LEFT = 64;
+    let x = LEFT;
+    const slots = ids.map((id) => { const w = Math.max(66, FIGURES[id].w); const c = x + w / 2; x += w + GAP; return { id, c: Math.round(c) }; });
+    const garrison = name === "defenders";
+    const W = Math.max(x + 10, 480), H = garrison ? 106 : 74, G = H - 8;
+    const st = strip(s, W, H, Z);
+    st.label(26, "gate " + SCALE.gate, "wall " + SCALE.wall, "dim");
+    for (const sl of slots) st.label(sl.c, sl.id, FIGURES[sl.id].placeholder ? "marker, not drawn yet" : LABEL[sl.id], FIGURES[sl.id].placeholder ? "dim" : "");
+    paint(st, (ctx, t) => {
+      wall(ctx, 0, W, G, 26);
+      groundLine(ctx, 0, W, G);
+      for (const sl of slots) {
+        const F = FIGURES[sl.id];
+        const x = sl.c - Math.round(F.w / 2) + F.ax;
+        // the garrison stands still at its posts; the road walks
+        drawFigure(ctx, x, post(ctx, sl.id, x, G), sl.id, { t, pose: garrison ? "stand" : "walk" });
+      }
+    });
+  }
+}
+
+// ----------------------------------------------- 2 poses and walk frames
+{
+  const s = section("poses", "2 Poses and frames", "live, then every baked frame: walk, stand, act; then facing left (lit from the upper left either way) and called out");
+  if (s) for (const id of [...DRAWN, ...Object.keys(HIDDEN)]) {
+    if (IDS_FILTER && !IDS_FILTER.includes(id)) continue;
+    const F = BOX(id), cw = F.w + 8, H = F.h + 8, G = F.ay + 4;
+    const cells = [];
+    if (FROZEN == null) for (const pose of ["walk", "stand", "act"]) cells.push({ pose, live: true, text: pose, sub: "live" });
+    for (const pose of ["walk", "stand", "act"]) {
+      const P = F.poses[pose];
+      if (!P) continue;
+      for (let f = 0; f < P.frames; f++) cells.push({ pose, t: P.clamp ? f / Math.max(1, P.frames - 1) : (f + 0.01) / P.fps, text: pose + " " + f });
+    }
+    cells.push({ pose: "walk", t: 0, dir: -1, text: "left" });
+    cells.push({ pose: "act", t: 0, dir: -1, text: "act left" });
+    if (F.role !== "defender") { cells.push({ pose: "walk", t: 0, flagged: true, text: "called", hot: true }); cells.push({ pose: "act", t: 0, flagged: true, text: "act", hot: true }); cells.push({ pose: "walk", t: 0, flagged: true, dir: -1, text: "left", hot: true }); }
+    // as many cells in a strip as fit the sheet, then the next strip
+    const LEFT = 70, per = Math.max(1, Math.floor((1880 / Z - LEFT - 4) / cw));
+    for (let a = 0; a < cells.length; a += per) {
+      const part = cells.slice(a, a + per), W = LEFT + part.length * cw + 4;
+      const st = strip(s, W, H, Z, "rail one");
+      if (!a) st.name(id + " " + F.w + "x" + F.h);
+      part.forEach((c, i) => st.label(LEFT + i * cw + cw / 2, c.text + (c.sub ? " " + c.sub : ""), null, c.hot ? "hot" : c.live ? "" : "dim"));
+      paint(st, (ctx, t) => {
+        groundLine(ctx, LEFT, W, G);
+        part.forEach((c, i) => {
+          const x = LEFT + i * cw + 4 + F.ax;
+          drawFigure(ctx, x, G, id, { t: c.live ? t : c.t, pose: c.pose, dir: c.dir || 1, flagged: !!c.flagged });
+        });
+      });
+    }
+  }
+}
+
+// ------------------------------------------------------------ 3 called out
+{
+  const s = section("called", "3 Called out", "the body turns pink, the prop keeps its colour; the last two are false alarms: pink people, harmless things");
+  if (s) {
+    const ids = [...ATTACKERS, "festival", "villager"];
+    const GAP = 14;
+    let x = 20;
+    const slots = ids.map((id) => { const w = Math.max(66, FIGURES[id].w); const c = x + w / 2; x += w + GAP; return { id, c: Math.round(c) }; });
+    const W = x + 10, H = 70, G = 64;
+    const st = strip(s, W, H, Z);
+    for (const sl of slots) st.label(sl.c, sl.id, LABEL[sl.id], "hot");
+    paint(st, (ctx, t) => {
+      groundLine(ctx, 0, W, G);
+      for (const sl of slots) { const F = FIGURES[sl.id]; drawFigure(ctx, sl.c - Math.round(F.w / 2) + F.ax, G, sl.id, { t, flagged: true }); }
+    });
+  }
+}
+
+// ------------------------------------------------------------- 4 garrison
+// The portcullis runs on t = 0..1: hanging, the drop, shut.
+const dropT = (t) => Math.max(0, Math.min(1, ((t * 0.5) % 2) - 0.3));
+{
+  const s = section("garrison", "4 The garrison", "one side: cloth green and the castle's device on every one of them, and never pink");
+  if (s) {
+    // a) every defender at work, at its post
+    {
+      const CELLS = [
+        { id: "patrol", pose: "act" }, { id: "lone_scout", pose: "act" }, { id: "sortie", pose: "act" }, { id: "barricade", pose: "act" },
+        { id: "shields", pose: "act" }, { id: "mason", pose: "act" }, { id: "def_archers", pose: "act", sub: "on the wall" },
+        { id: "brace", pose: "act", sub: "behind the gate" },
+        { id: "portcullis", pose: "act", pt: 0, sub: "hanging" }, { id: "portcullis", pose: "act", pt: 0.5, sub: "dropping" }, { id: "portcullis", pose: "act", pt: 1, sub: "shut" },
+        { id: "portcullis", pose: "act", live: true, sub: "t 0..1" },
+        { id: "gatekeeper", pose: "act" }, { id: "king", pose: "stand" }, { id: "king", pose: "act", sub: "act" }, { id: "king_hurt", pose: "stand" }, { id: "king_down", pose: "stand" },
+      ];
+      let x = 14;
+      for (const c of CELLS) { const w = Math.max(c.id === "portcullis" ? 42 : 52, BOX(c.id).w); c.c = Math.round(x + w / 2); x += w + 2; }
+      const W = x + 8, H = 112, G = 104;
+      const st = strip(s, W, H, Z);
+      for (const c of CELLS) st.label(c.c, c.id, c.sub || "");
+      paint(st, (ctx, t) => {
+        wall(ctx, 0, W, G);
+        groundLine(ctx, 0, W, G);
+        for (const c of CELLS) {
+          const F = BOX(c.id), px = c.c - Math.round(F.w / 2) + F.ax;
+          drawFigure(ctx, px, post(ctx, c.id, px, G), c.id, { t: c.pt != null ? c.pt : c.live ? dropT(t) : t, pose: c.pose });
+        }
+      });
+    }
+    // b) the two sides in each other's way: every attacker with the defender that answers it, close enough
+    //    to overlap, the attackers coming from the left, the garrison facing them; every other attacker is called out
+    {
+      const FIGHTS = [
+        ["scouts", "patrol"], ["swarm", "barricade"], ["ram", "knights", "portcullis", "brace"],
+        ["ladder_crew", "def_archers", "mason"], ["archers", "shields"], ["impostor", "gatekeeper"], ["catapult", "sortie"], ["villager", "lone_scout"],
+      ];
+      const list = [];
+      let x = 12;
+      FIGHTS.forEach((fight, k) => {
+        fight.forEach((id, j) => {
+          const F = FIGURES[id], attacker = F.role !== "defender";
+          // behind the gate, the brace faces it (to the left, where the attackers are)
+          const dir = attacker ? 1 : -1;
+          const left = dir > 0 ? F.ax : F.w - 1 - F.ax; // how far the box reaches to the left of sx
+          const overlap = j ? (id === "portcullis" || fight[j - 1] === "portcullis" ? 2 : id === "def_archers" ? -4 : 9) : 0;
+          const px = x - overlap + left;
+          list.push({ id, x: px, dir, flagged: attacker && k % 2 === 0, pose: attacker && id !== "ladder_crew" && id !== "archers" && id !== "catapult" ? "walk" : "act", pt: id === "portcullis" ? 1 : null, order: id === "def_archers" ? -1 : j });
+          x = px - left + F.w;
+        });
+        x += 12;
+      });
+      const W = x, H = 112, G = 104;
+      const st = strip(s, W, H, Z);
+      for (const c of list) st.label(c.x, c.id, null, c.flagged ? "hot" : FIGURES[c.id].role === "defender" ? "" : "dim");
+      paint(st, (ctx, t) => {
+        ground(ctx, W, H);
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, G - 10, W, 18);
+        const ys = new Map();
+        for (const c of list) ys.set(c, post(ctx, c.id, c.x, G, true));
+        for (const c of list.slice().sort((a, b) => a.order - b.order)) drawFigure(ctx, c.x, ys.get(c), c.id, { t: c.pt != null ? c.pt : t, pose: c.pose, dir: c.dir, flagged: c.flagged });
+      });
+    }
+    // c) riding out: the garrison's riders pass under the gate's arch (the white line, 42 up) on the way and
+    //    at rest, spear, sword and lantern included; only at work, away from the gate, do they reach higher
+    {
+      const CELLS = [];
+      for (const id of ["patrol", "sortie", "lone_scout"]) for (const pose of ["walk", "stand", "act"]) CELLS.push({ id, pose });
+      CELLS.push({ id: "knights", pose: "walk" }, { id: "knights", pose: "act" });
+      let x = 60;
+      for (const c of CELLS) { const w = FIGURES[c.id].w + 6; c.c = Math.round(x + w / 2); x += w + (c.pose === "act" ? 14 : 0); }
+      const W = x + 8, H = 68, G = 62;
+      const st = strip(s, W, H, Z);
+      st.label(26, "gate " + SCALE.gate, "tower " + SCALE.tower, "dim");
+      for (const c of CELLS) st.label(c.c, c.id, (c.pose === "walk" ? "on the way" : c.pose === "stand" ? "at rest" : "at work") + " " + (FIGURES[c.id].poses[c.pose].h - 2), c.pose === "act" ? "dim" : "");
+      paint(st, (ctx, t) => {
+        ctx.fillStyle = grey(1);
+        ctx.fillRect(0, G - SCALE.gate, W, 1);
+        ctx.fillStyle = grey(0.25);
+        ctx.fillRect(0, G - SCALE.tower, W, 1);
+        groundLine(ctx, 0, W, G);
+        for (const c of CELLS) { const F = FIGURES[c.id]; drawFigure(ctx, c.c - Math.round(F.w / 2) + F.ax, G, c.id, { t, pose: c.pose }); }
+      });
+    }
+  }
+}
+
+// ------------------------------------------------------- 5 look-alike pairs
+{
+  const s = section("pairs", "5 Look-alike pairs", "side by side, on the road and at work, plain and called out; the last five set a figure of the garrison beside the one it could be taken for");
+  if (s) {
+    const PAIRS = [["swarm", "festival"], ["impostor", "gatekeeper"], ["scouts", "archers"], ["ram", "catapult"], ["knights", "scouts"], ["knights", "sortie"], ["knights", "patrol"], ["patrol", "lone_scout"], ["archers", "def_archers"], ["gatekeeper", "mason"]];
+    // two or three pairs to a strip, so every strip fits the sheet
+    const strips = [];
+    let cells = [], x = 16;
+    for (const [a, b] of PAIRS) {
+      const need = 3 * (FIGURES[a].w + FIGURES[b].w + 24) + 30;
+      if (cells.length && x + need > 1880 / Z) { strips.push({ cells, W: x }); cells = []; x = 16; }
+      for (const v of [{ pose: "walk" }, { pose: "act", sub: "at work" }, { pose: "walk", flagged: true, sub: "called out" }]) {
+        for (const id of [a, b]) {
+          const w = Math.max(40, FIGURES[id].w);
+          // the garrison is asked to turn pink too, and does not
+          cells.push({ id, c: Math.round(x + w / 2), ...v, ...(v.flagged && FIGURES[id].role === "defender" ? { sub: "never pink" } : {}) });
+          x += w + 8;
+        }
+        x += 8;
+      }
+      x += 30;
+    }
+    strips.push({ cells, W: x });
+    for (const { cells: list, W } of strips) {
+      const H = 72, G = 66;
+      const st = strip(s, W, H, Z);
+      for (const c of list) st.label(c.c, c.id, c.sub || "", c.flagged && FIGURES[c.id].role !== "defender" ? "hot" : "");
+      paint(st, (ctx, t) => {
+        groundLine(ctx, 0, W, G);
+        for (const c of list) { const F = FIGURES[c.id]; drawFigure(ctx, c.c - Math.round(F.w / 2) + F.ax, G, c.id, { t, pose: c.pose, flagged: !!c.flagged }); }
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------- the crowd
+// About fifty sprites, the same in sections 6 and 7. No random source: a
+// fixed list, and places from a small integer hash. The visitors walk to the
+// right, towards the castle; each kind of attacker has the defender that
+// answers it beside it, facing it and at work ("<" after the id).
+const hash = (n) => { let h = (n * 2654435761) >>> 0; h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; h ^= h >>> 13; return (h >>> 0) / 4294967296; };
+const CAST = [
+  "villager", "scouts", "patrol<", "scouts", "villager", "swarm", "swarm", "barricade<", "swarm", "villager",
+  "festival", "festival", "ram", "brace<", "portcullis<", "villager", "knights", "knights", "brace<", "villager",
+  "ladder_crew", "def_archers<", "mason<", "ladder_crew", "villager", "archers", "archers", "shields<", "archers",
+  "villager", "impostor", "gatekeeper<", "villager", "festival", "catapult", "sortie<", "villager", "swarm", "scouts",
+  "lone_scout<", "knights", "villager", "impostor", "swarm", "barricade<", "villager", "ram", "king<",
+];
+const CALLED = new Set([1, 5, 6, 11, 12, 16, 20, 25, 30, 34, 37, 43]);
+const crowd = [];
+{
+  let x = 26;
+  CAST.forEach((name, i) => {
+    const home = name.endsWith("<"), id = home ? name.slice(0, -1) : name;
+    const w = FIGURES[id].w;
+    x += Math.round(w * 0.36);
+    const fixed = id === "def_archers" || id === "portcullis";
+    crowd.push({ id, x, lane: fixed ? 0 : Math.floor(hash(i + 3) * 3), flagged: CALLED.has(i), phase: hash(i + 77) * 2, i, dir: home ? -1 : 1, pose: home ? (id === "king" ? "stand" : "act") : "walk" });
+    x += Math.round(w * 0.36) + 4 + Math.floor(hash(i + 11) * 5);
+  });
+}
+const crowdWidth = crowd[crowd.length - 1].x + 30;
+
+function ground(ctx, W, H) {
+  ctx.fillStyle = grey(0.0625);
+  ctx.fillRect(0, 0, W, H);
+}
+/** place(c) -> [x, y, ground]: ground is the road's top lane there, where the wall stub and the gate stand. */
+function drawCrowd(ctx, t, list, place) {
+  const all = list.map((c) => ({ c, p: place(c) }));
+  for (const a of all) if (a.c.id === "def_archers" || a.c.id === "portcullis") a.sy = post(ctx, a.c.id, a.p[0], a.p[1], true);
+  all.sort((a, b) => a.p[1] - b.p[1] || a.c.i - b.c.i);
+  for (const { c, p, sy } of all) drawFigure(ctx, p[0], sy ?? p[1], c.id, { t: c.id === "portcullis" ? dropT(t + c.phase) : t + c.phase, flagged: c.flagged, dir: c.dir, pose: c.pose });
+}
+
+{
+  const s = section("crowd", "6 The road", `${crowd.length} sprites at their real spacing, ${CALLED.size} called out; every attacker has its answer from the garrison beside it, facing it`);
+  if (s) {
+    // two strips, so that each fits the sheet
+    const half = Math.ceil(crowdWidth / 2);
+    for (const part of [0, 1]) {
+      const list = crowd.filter((c) => (c.x < half ? 0 : 1) === part), x0 = part ? half - 20 : 0;
+      const W = Math.max(480, half + 40), H = 124, G = 92;
+      const st = strip(s, W, H, Z, "rail one");
+      paint(st, (ctx, t) => {
+        ground(ctx, W, H);
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, G - 8, W, 34);
+        drawCrowd(ctx, t, list, (c) => [c.x - x0, G + c.lane * 8]);
+      });
+    }
+  }
+}
+
+{
+  const s = section("box", "7 One territory at 1x", "480 x 270, one screen pixel per stage pixel: the same crowd, the way it looks from the back of the room");
+  if (s) {
+    const W = 480, H = 270;
+    const holder = el("div", "box1");
+    s.append(holder);
+    const third = Math.ceil(crowdWidth / 3), ROWS = [80, 168, 256];
+    const st = strip(holder, W, H, 1, "rail one");
+    paint(st, (ctx, t) => {
+      ground(ctx, W, H);
+      ctx.fillStyle = "#000";
+      for (const y of ROWS) ctx.fillRect(0, y - 6, W, 20);
+      drawCrowd(ctx, t, crowd, (c) => { const r = Math.min(2, Math.floor(c.x / third)); return [Math.round((c.x - r * third) * (W / third) * 0.97 + 6), ROWS[r] + c.lane * 5]; });
+    });
+    // the same picture once more at 2x, to check what was seen
+    const st2 = strip(holder, W, H, 2, "rail one");
+    st2.name("the same at 2x");
+    painters.push(() => { st2.ctx.drawImage(st.ctx.canvas, 0, 0); });
+  }
+}
+
+// ------------------------------------------------------ 8 solid silhouettes
+{
+  const s = section("flat", "8 Solid silhouettes", "every figure filled with one flat colour: it has to be nameable by outline alone");
+  if (s) {
+    const tmp = el("canvas");
+    const tctx = tmp.getContext("2d", { willReadFrequently: true });
+    for (const [side, ids] of [["visitors", VISITORS], ["garrison", [...DEFENDERS, ...Object.keys(HIDDEN)]]]) for (const pose of ["walk", "act"]) {
+      const GAP = 14;
+      let x = 96;
+      const slots = [];
+      for (const id of ids) { const w = Math.max(40, BOX(id).w); slots.push({ id, c: Math.round(x + w / 2) }); x += w + GAP; }
+      const W = x, H = 70, G = 64;
+      const st = strip(s, W, H, Z, "rail one");
+      st.name(side + (pose === "act" ? ", at work" : side === "garrison" ? ", on the way" : ", on the road"));
+      for (const sl of slots) st.label(sl.c, sl.id, null, "dim");
+      painters.push((t) => {
+        tmp.width = W; tmp.height = H;
+        // at work the portcullis is shown shut
+        for (const sl of slots) { const F = BOX(sl.id); drawFigure(tctx, sl.c - Math.round(F.w / 2) + F.ax, G, sl.id, { t: pose === "act" ? (sl.id === "portcullis" ? 1 : 0) : t, pose }); }
+        // sprite pixels minus the one-pixel halo: a pixel stays if all eight neighbours are sprite too
+        const im = tctx.getImageData(0, 0, W, H), d = im.data, out = st.ctx.createImageData(W, H), o = out.data;
+        const a = (xx, yy) => d[(yy * W + xx) * 4 + 3];
+        for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) {
+          const p = (yy * W + xx) * 4;
+          let on = xx > 0 && yy > 0 && xx < W - 1 && yy < H - 1 && a(xx, yy);
+          if (on) for (let j = -1; j <= 1 && on; j++) for (let i = -1; i <= 1; i++) if (!a(xx + i, yy + j)) { on = false; break; }
+          const v = on ? 254 : 0;
+          o[p] = v; o[p + 1] = v; o[p + 2] = v; o[p + 3] = 255;
+        }
+        st.ctx.putImageData(out, 0, 0);
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------- switches
+{
+  const nav = document.getElementById("nav");
+  const link = (text, params) => {
+    const q = new URLSearchParams(location.search);
+    for (const [k, v] of Object.entries(params)) { if (v == null) q.delete(k); else q.set(k, v); }
+    const a = el("a", null, text);
+    a.href = "?" + q.toString();
+    const on = Object.entries(params).every(([k, v]) => (v == null ? !query.has(k) : query.get(k) === String(v)));
+    if (on) a.className = "on";
+    return a;
+  };
+  nav.append("time", link("live", { t: null }), link("t=0", { t: 0 }), link("t=1.3", { t: 1.3 }), "   show", link("all", { only: null }));
+  for (const k of ["lineup", "poses", "called", "garrison", "pairs", "crowd", "box", "flat"]) nav.append(link(k, { only: k }));
+  nav.append("   zoom", link("2x", { z: null }), link("3x", { z: 3 }), link("4x", { z: 4 }), "  ", link("bench", { bench: 1 }));
+}
+
+// --------------------------------------------------------------------- run
+function frame(t) { for (const p of painters) p(t); }
+
+if (query.get("bench")) {
+  // present() over a full stage that looks like the show, and 200 figures onto it
+  const W = 960, H = 540, N = 200, RUNS = 80;
+  const c = el("canvas");
+  c.width = W; c.height = H;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  const base = el("canvas");
+  base.width = W; base.height = H;
+  const bx = base.getContext("2d");
+  ground(bx, W, H);
+  for (let i = 0; i < 4; i++) { const ox = (i & 1) * 480, oy = (i >> 1) * 270; bx.fillStyle = "#000"; bx.fillRect(ox, oy + 150, 480, 40); wall(bx, ox + 180, ox + 330, oy + 120, ox + 255); bx.fillStyle = "rgb(122,67,81)"; bx.fillRect(ox + 20, oy + 20, 60, 20); }
+  const bodies = [];
+  for (let i = 0; i < N; i++) bodies.push({ id: FIGURE_IDS[i % FIGURE_IDS.length], x: 20 + Math.floor(hash(i) * 920), y: 60 + Math.floor(hash(i + 500) * 470), flagged: i % 4 === 0, dir: i % 3 ? 1 : -1, ph: hash(i + 900) });
+  const drawAll = (t) => { for (const b of bodies) drawFigure(ctx, b.x, b.y, b.id, { t: t + b.ph, flagged: b.flagged, dir: b.dir, pose: (Math.floor(t) + b.x) % 5 ? "walk" : "act" }); };
+  const med = (a) => a.slice().sort((p, q) => p - q)[a.length >> 1];
+  for (let i = 0; i < 40; i++) { ctx.drawImage(base, 0, 0); drawAll(i * 0.11); present(ctx, W, H); } // bake and warm up
+  // A canvas rasterises lazily: reading one pixel back makes it finish the figures, so that
+  // their cost is counted with them and not with present().
+  const flush = () => ctx.getImageData(0, 0, 1, 1);
+  const tDraw = [], tPresent = [], tAll = [], tTrip = [];
+  for (let i = 0; i < RUNS; i++) {
+    ctx.drawImage(base, 0, 0);
+    flush();
+    const a = performance.now();
+    drawAll(i * 0.11);
+    flush();
+    const b = performance.now();
+    present(ctx, W, H);
+    const d = performance.now();
+    tDraw.push(b - a); tPresent.push(d - b); tAll.push(d - a);
+  }
+  for (let i = 0; i < RUNS; i++) {
+    const a = performance.now();
+    ctx.putImageData(ctx.getImageData(0, 0, W, H), 0, 0);
+    tTrip.push(performance.now() - a);
+  }
+  const max = (a) => Math.max(...a), mean = (a) => a.reduce((p, q) => p + q, 0) / a.length;
+  const line = (a) => `median ${med(a).toFixed(2)} ms, mean ${mean(a).toFixed(2)} ms, worst ${max(a).toFixed(2)} ms of ${a.length}`;
+  const out = document.getElementById("bench");
+  out.textContent =
+    `present() ${W} x ${H}: ${line(tPresent)}\n` +
+    `  of which the canvas round trip alone (getImageData + putImageData): ${line(tTrip)}\n` +
+    `${N} figures (drawFigure, rasterised): ${line(tDraw)}\n` +
+    `both: ${line(tAll)}`;
+  out.dataset.present = mean(tPresent).toFixed(3);
+  out.dataset.draw = mean(tDraw).toFixed(3);
+}
+
+if (FROZEN != null) frame(FROZEN);
+else {
+  frame(0);
+  const t0 = performance.now();
+  const tick = (now) => { frame((now - t0) / 1000); requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>
