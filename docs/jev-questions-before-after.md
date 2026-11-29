@@ -239,7 +239,7 @@ misses for every arm.
 |---|---|---|---|---|---|---|
 | Random Forest, k=1 (mean of 3) | 13.7 | 3.0 | 31.7 | 18.7 | 0.40 (0.17 to 0.67) | 0.05 ms, local |
 | Random Forest, k=8 (mean of 3) | 26.0 | 5.3 | 59.7 | 37.7 | 0.65 | 0.05 ms, local |
-| Random Forest, all labels | 32 | 19 | 92 | 6 | 0.96 | 0.05 ms, local |
+| Random Forest, all labels (same data set: an upper bound, not a comparison) | 32 | 19 | 92 | 6 | 0.96 | 0.05 ms, local |
 | Jev v1 | 28 | 0 | 12 | 0 | 0.42 | 62 ms |
 | Jev v2 | 29 | 17 | 19 | 0 | 0.61 | 61 ms |
 | Gemini 3.6 Flash | 31 | 19 | 26 | 1 | 0.67 | 1.23 s |
@@ -258,3 +258,35 @@ How to read it:
 * The F1 column punishes every judge that only calls what it can see. On
   visible attacks and probes the three judging models are close, and only Jev
   is fast and cheap enough to ask about every request.
+
+### Does the forest carry over to another application?
+
+`recorder/rf_ood.py`. Forests trained on CSIC 2010 (a Spanish food shop) were
+asked about all 200 requests of `scenarios/siege-v1.jsonl` (our kitchenware
+shop): a different application, so a real out-of-distribution test. As a
+contrast only, forests were also trained on `siege-check-s2` and tested on
+`siege-v1`: the same generator on both sides, which measures fit to the
+generator. Labels: the eight attack kinds are anomalous, ordinary visitors and
+the festival are normal.
+
+| Forest trained on | Attacks caught (72) | False alarms (128) | F1 |
+|---|---|---|---|
+| CSIC, all 60,000 labels | 72 | 128 | 0.53 |
+| CSIC, k=8 (mean of 3) | 35.3 | 30.0 | 0.51 |
+| CSIC, k=1 (mean of 3) | 23.3 | 40.0 | 0.27 |
+| same generator, all 128 labels | 61 | 0 | 0.92 |
+| same generator, k=8 (mean of 3) | 54.0 | 46.7 | 0.63 |
+
+For comparison on the same 200 requests, with no labels: Jev v1 43 caught and 0
+false alarms (F1 0.75); Haiku 5.5 63 and 1 (0.93); Sonnet 5.5 60 and 0 (0.91);
+GPT-6.2 Sol 68 and 1 (0.96). Jev v2 scores 69 and 1 (0.97), but its questions
+were fitted to this generator, so that number is not evidence.
+
+* The forest with every CSIC label calls every request of the new shop an
+  attack: what it learned was what normal looks like in one application.
+* Trained and tested on the same generator, the forest looks excellent (0.92,
+  no false alarm). That is the overfitting the owner suspected, shown on
+  purpose: the same planted tells on both sides.
+* Models that judge what a request means carry over to a new application
+  without any labels from it. That matches the paper's novel-attack recall
+  (Table 2: Random Forest with all labels 0.263, Jev at k=1 0.747).
