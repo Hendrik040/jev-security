@@ -42,14 +42,21 @@
 
     /siege/lab/figures.html                 everything, moving
     /siege/lab/figures.html?t=1.5           the moment t = 1.5 s, drawn once
-    /siege/lab/figures.html?only=poses      one section: lineup, poses, called, garrison, pairs, crowd, box, flat
+    /siege/lab/figures.html?only=poses      one section: lineup, poses, called, garrison, pairs, crowd, box, flat, move
     /siege/lab/figures.html?ids=ram,scouts  only these figures in the poses section
     /siege/lab/figures.html?z=4             screen pixels per stage pixel in sections 1 to 5 and 7 (default 2)
-    /siege/lab/figures.html?bench=1         time present() for 960 x 540 and 200 figures, into #bench
+    /siege/lab/figures.html?bench=1         bake every sprite (warmFigures), then time present() for 960 x 540
+                                            and 200 figures, into #bench
 
   Sections 1 to 6 are at 2x, as on the projector. Section 7 is at 1x: one
   territory of 480 x 270 as it looks from the back of the room. Section 8 is
   the solid-silhouette test: each figure filled with one flat colour.
+
+  Section 9 is the walk test: every figure travelling at the speed it
+  publishes (FIGURES[id].poses.walk.stride, stage pixels per second of walkT)
+  over a ground with a mark every 8 pixels. A planted foot or hoof stays on
+  its mark and a wheel's white spoke rolls along the road; with ?t= it is one
+  moment, so two shots a frame apart show a foot that has not moved.
 
   Section 4 ends with the garrison's riders against a line 42 up, the gate's
   arch: on the way and at rest they pass under it with all they carry.
@@ -75,7 +82,7 @@
   <main id="main"></main>
 </div>
 <script type="module">
-import { PALETTE, FIGURE_IDS, FIGURES, drawFigure, present } from "../src/figures.js";
+import { PALETTE, FIGURE_IDS, FIGURES, drawFigure, present, warmFigures } from "../src/figures.js";
 
 const query = new URLSearchParams(location.search);
 const FROZEN = query.has("t") ? Number(query.get("t")) || 0 : null;
@@ -529,6 +536,43 @@ function drawCrowd(ctx, t, list, place) {
   }
 }
 
+// ------------------------------------------------------------ 9 on the move
+// Every figure travelling at its own stride: x = stride * t, walkT = t. The
+// ground has a mark every 8 stage pixels; feet, hooves and wheels must not
+// slide over it. The second figure of each lane is in 'act' on the same
+// walkT: for knights, patrol and sortie the horse keeps the stride of the ride.
+{
+  const s = section("move", "9 On the move", "each at FIGURES[id].poses.walk.stride pixels per second of walkT, over a mark every 8 px: nothing may slide. Riders: the second one charges ('act') on the same stride");
+  if (s) {
+    const MOVERS = FIGURE_IDS.filter((id) => FIGURES[id].poses.walk.frames > 1);
+    const LANE = 150, PER = Math.max(1, Math.floor(1880 / Z / LANE));
+    for (let a = 0; a < MOVERS.length; a += PER) {
+      const part = MOVERS.slice(a, a + PER), W = part.length * LANE, H = 62, G = 54;
+      const st = strip(s, W, H, Z);
+      part.forEach((id, i) => st.label(i * LANE + LANE / 2, id, FIGURES[id].poses.walk.stride + " px/s, " + (FIGURES[id].poses.walk.stride / FIGURES[id].poses.walk.fps) + " px a frame"));
+      paint(st, (ctx, t) => {
+        ctx.fillStyle = grey(1);
+        ctx.fillRect(0, G + 1, W, 1);
+        for (let x = 0; x < W; x += 8) ctx.fillRect(x, G + 2, 1, x % 32 ? 2 : 4);
+        part.forEach((id, i) => {
+          const F = FIGURES[id], x0 = i * LANE, span = LANE - 8;
+          const rider = ["knights", "patrol", "sortie"].includes(id);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(x0, 0, LANE - 2, H);
+          ctx.clip();
+          const x = ((40 + F.poses.walk.stride * t) % span + span) % span;
+          for (const dx of [0, -span]) {
+            drawFigure(ctx, x0 + Math.round(x) + dx, G, id, { t, walkT: t, pose: "walk" });
+            if (rider) drawFigure(ctx, x0 + Math.round(x + span / 2) % span + dx, G, id, { t, walkT: t, pose: "act" });
+          }
+          ctx.restore();
+        });
+      });
+    }
+  }
+}
+
 // ---------------------------------------------------------------- switches
 {
   const nav = document.getElementById("nav");
@@ -542,7 +586,7 @@ function drawCrowd(ctx, t, list, place) {
     return a;
   };
   nav.append("time", link("live", { t: null }), link("t=0", { t: 0 }), link("t=1.3", { t: 1.3 }), "   show", link("all", { only: null }));
-  for (const k of ["lineup", "poses", "called", "garrison", "pairs", "crowd", "box", "flat"]) nav.append(link(k, { only: k }));
+  for (const k of ["lineup", "poses", "called", "garrison", "pairs", "crowd", "box", "flat", "move"]) nav.append(link(k, { only: k }));
   nav.append("   zoom", link("2x", { z: null }), link("3x", { z: 3 }), link("4x", { z: 4 }), "  ", link("bench", { bench: 1 }));
 }
 
@@ -564,7 +608,12 @@ if (query.get("bench")) {
   for (let i = 0; i < N; i++) bodies.push({ id: FIGURE_IDS[i % FIGURE_IDS.length], x: 20 + Math.floor(hash(i) * 920), y: 60 + Math.floor(hash(i + 500) * 470), flagged: i % 4 === 0, dir: i % 3 ? 1 : -1, ph: hash(i + 900) });
   const drawAll = (t) => { for (const b of bodies) drawFigure(ctx, b.x, b.y, b.id, { t: t + b.ph, flagged: b.flagged, dir: b.dir, pose: (Math.floor(t) + b.x) % 5 ? "walk" : "act" }); };
   const med = (a) => a.slice().sort((p, q) => p - q)[a.length >> 1];
-  for (let i = 0; i < 40; i++) { ctx.drawImage(base, 0, 0); drawAll(i * 0.11); present(ctx, W, H); } // bake and warm up
+  // Bake every sprite first, as the board does at load: a sprite costs a fraction of a millisecond the
+  // first time it is drawn, and that is a hitch in the show, not the price of a frame.
+  const w0 = performance.now();
+  const sprites = warmFigures();
+  const tWarm = performance.now() - w0;
+  for (let i = 0; i < 40; i++) { ctx.drawImage(base, 0, 0); drawAll(i * 0.11); present(ctx, W, H); } // warm up the engine
   // A canvas rasterises lazily: reading one pixel back makes it finish the figures, so that
   // their cost is counted with them and not with present().
   const flush = () => ctx.getImageData(0, 0, 1, 1);
@@ -589,6 +638,7 @@ if (query.get("bench")) {
   const line = (a) => `median ${med(a).toFixed(2)} ms, mean ${mean(a).toFixed(2)} ms, worst ${max(a).toFixed(2)} ms of ${a.length}`;
   const out = document.getElementById("bench");
   out.textContent =
+    `warmFigures(): ${sprites} sprites baked in ${tWarm.toFixed(0)} ms, once, before anything is timed\n` +
     `present() ${W} x ${H}: ${line(tPresent)}\n` +
     `  of which the canvas round trip alone (getImageData + putImageData): ${line(tTrip)}\n` +
     `${N} figures (drawFigure, rasterised): ${line(tDraw)}\n` +

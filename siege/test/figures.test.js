@@ -519,7 +519,7 @@ test('the portcullis runs on t = 0..1, held at both ends: hanging, the drop, shu
 test('the wall archers stand behind their parapet: its foot is one unbroken course on the wall\'s top row', () => {
   fakeDom();
   try {
-    for (const pose of ['walk', 'stand', 'act']) {
+    for (const pose of ['stand', 'act']) {
       const ctx = recorder();
       drawFigure(ctx, 100, 200, 'def_archers', { pose });
       const { canvas, x } = ctx.calls[0], w = canvas.width, d = canvas.image.data;
@@ -565,7 +565,9 @@ test('walk frames follow walkT, the other poses follow t, and a looping pose wra
     assert.notEqual(sprite({ pose: 'walk', t: 0, walkT: step * 1.5 }), sprite({ pose: 'walk', t: 0 }));
     assert.equal(sprite({ pose: 'walk', walkT: step * (P.walk.frames + 0.5) }), sprite({ pose: 'walk', walkT: step * 0.5 }));
     assert.equal(sprite({ pose: 'walk', walkT: -step * 0.5 }), sprite({ pose: 'walk', walkT: step * (P.walk.frames - 0.5) }));
-    assert.equal(sprite({ pose: 'act', t: 0, walkT: 5 }), sprite({ pose: 'act', t: 0 }));
+    // 'act' runs on t; a rider's legs in it follow walkT when it is given (see the riders' test below)
+    assert.equal(sprite({ pose: 'act', t: 0, walkT: 0 }), sprite({ pose: 'act', t: 0 }));
+    assert.equal(sprite({ pose: 'stand', t: 0, walkT: 5 }), sprite({ pose: 'stand', t: 0 }));
     assert.notEqual(sprite({ pose: 'act', t: 0 }), sprite({ pose: 'walk', t: 0 }));
     assert.notEqual(sprite({ pose: 'stand', t: 0 }), sprite({ pose: 'walk', t: 0 }));
     assert.equal(sprite({ pose: 'ride', t: 0 }), sprite({ pose: 'walk', t: 0 }));
@@ -601,6 +603,385 @@ test('warmFigures bakes every frame ahead, so drawing makes no canvas afterwards
   } finally {
     delete globalThis.document;
   }
+});
+
+// --------------------------------------------------------------------- motion
+//
+// What the movement code is written against: how far a figure travels per
+// frame of its walk (so feet and wheels stick to the ground), which frame of
+// 'act' is the release, and that nothing changes size or kind between poses.
+
+/** The colour of the stage pixel (px, py) of a drawn sprite, or -1 where it has none. */
+function pixel(call, px, py) {
+  const { canvas, x, y } = call, X = px - x, Y = py - y;
+  if (X < 0 || Y < 0 || X >= canvas.width || Y >= canvas.height) return -1;
+  const d = canvas.image.data, p = (Y * canvas.width + X) * 4;
+  return d[p + 3] ? (d[p] << 16) | (d[p + 1] << 8) | d[p + 2] : -1;
+}
+/** How many stage pixels differ between two drawn sprites (optionally only rows y0..y1). */
+function differ(a, b, y0 = -Infinity, y1 = Infinity) {
+  let n = 0;
+  const ya = Math.max(y0, Math.min(a.y, b.y)), yb = Math.min(y1, Math.max(a.y + a.canvas.height, b.y + b.canvas.height) - 1);
+  for (let y = ya; y <= yb; y++) for (let x = Math.min(a.x, b.x); x < Math.max(a.x + a.canvas.width, b.x + b.canvas.width); x++) if (pixel(a, x, y) !== pixel(b, x, y)) n++;
+  return n;
+}
+/** Frame f of a pose, drawn at (0, 0). */
+const frameOf = (id, pose, f, more = {}) => { const P = FIGURES[id].poses[pose]; return drawn(id, { pose, t: (f + 0.01) / P.fps, ...more }); };
+const WHITE_C = hexC('white'), STEEL_C = hexC('steel'), WOOD_C = hexC('wood'), FLAME_C = hexC('flame');
+
+const ON_FOOT = ['swarm', 'ladder_crew', 'archers', 'impostor', 'villager', 'festival', 'barricade', 'brace', 'def_archers', 'shields', 'mason', 'gatekeeper'];
+const RIDERS = ['knights', 'patrol', 'sortie', 'lone_scout'];
+
+test('stride: every walk publishes the speed at which its feet, hooves or wheels stick to the ground', () => {
+  for (const id of IDS) {
+    const W = FIGURES[id].poses.walk;
+    assert.ok(Number.isFinite(W.stride) && W.stride > 0, `${id}.poses.walk.stride is ${W.stride}`);
+    // only the walk has one
+    assert.equal('stride' in FIGURES[id].poses.stand, false, `${id}.poses.stand has no stride`);
+  }
+  // stride is stage pixels per second of walkT; a frame lasts 1 / fps of it. On foot a frame is four pixels of road.
+  for (const id of ON_FOOT) assert.equal(FIGURES[id].poses.walk.stride, 4 * FIGURES[id].poses.walk.fps, `${id}: four pixels a frame`);
+  assert.equal(FIGURES.scouts.poses.walk.stride, 7 * FIGURES.scouts.poses.walk.fps, 'the runner: seven pixels a frame');
+  for (const id of RIDERS) assert.equal(FIGURES[id].poses.walk.stride, 9 * FIGURES[id].poses.walk.fps, `${id}: nine pixels a frame`);
+  // an engine's wheel is 9 across: an eighth of a turn is 3.5 pixels of road
+  for (const id of ['ram', 'catapult']) {
+    assert.equal(FIGURES[id].poses.walk.frames, 8, `${id}: eight frames to a turn of the wheel`);
+    assert.equal(FIGURES[id].poses.walk.stride, 3.5 * FIGURES[id].poses.walk.fps, `${id}: 3.5 pixels a frame`);
+  }
+  // sensible speeds: a walker 25 to 40 a second, a runner twice that, a rider more, an engine less
+  for (const id of ON_FOOT) assert.ok(FIGURES[id].poses.walk.stride >= 25 && FIGURES[id].poses.walk.stride <= 40, `${id} walks ${FIGURES[id].poses.walk.stride}`);
+  assert.ok(FIGURES.scouts.poses.walk.stride >= 60);
+  assert.ok(FIGURES.knights.poses.walk.stride > FIGURES.scouts.poses.walk.stride);
+  assert.ok(FIGURES.catapult.poses.walk.stride < FIGURES.ram.poses.walk.stride && FIGURES.ram.poses.walk.stride < FIGURES.villager.poses.walk.stride);
+});
+
+test('feet do not slide: a planted foot goes back four pixels a frame, the same at every step', () => {
+  fakeDom();
+  try {
+    // where the soles are on the ground row: the middles of the groups of lit pixels on the row above the halo
+    const soles = (call) => {
+      const cols = [];
+      for (let x = call.x; x < call.x + call.canvas.width; x++) if (pixel(call, x, -1) > 0) cols.push(x);
+      const groups = [];
+      for (const x of cols) { const g = groups[groups.length - 1]; if (g && x - g[1] <= 2) g[1] = x; else groups.push([x, x]); }
+      return groups.map(([a, b]) => (a + b) / 2);
+    };
+    for (const id of ['villager', 'archers', 'mason']) {
+      const s = [0, 1, 2, 3].map((f) => soles(frameOf(id, 'walk', f)));
+      assert.deepEqual(s.map((g) => g.length), [2, 1, 2, 1], `${id}: both feet down, one passing, both down, one passing (${JSON.stringify(s)})`);
+      const near = [s[0][1], s[1][0], s[2][0]], far = [s[2][1], s[3][0], s[0][0]];
+      for (const [name, q] of [['near', near], ['far', far]]) {
+        for (const k of [0, 1]) assert.ok(Math.abs(q[k] - q[k + 1] - 4) <= 1, `${id}: the ${name} foot is at ${q} on the ground`);
+        assert.ok(Math.abs(q[0] - q[2] - 8) <= 1, `${id}: the ${name} foot travels ${q[0] - q[2]} in a stance`);
+      }
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the engines\' wheels turn: a white spoke goes once round in the eight walk frames, the way they roll', () => {
+  fakeDom();
+  try {
+    for (const [id, hubs] of [['ram', [-11, 7]], ['catapult', [-10, 10]]]) {
+      for (const dir of [1, -1]) for (const hub of hubs) {
+        const angle = (call) => {
+          let sx = 0, sy = 0, n = 0;
+          for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) {
+            if ((!i && !j) || i * i + j * j > 9) continue; // the spoke, not the light on the rim
+            if (pixel(call, dir * hub + i, -5 + j) === WHITE_C) { sx += i; sy += j; n++; }
+          }
+          assert.ok(n >= 2, `${id}: a white spoke on the wheel at ${hub}`);
+          return (Math.atan2(sy, sx) * 180) / Math.PI;
+        };
+        const a = [];
+        for (let f = 0; f < 8; f++) a.push(angle(frameOf(id, 'walk', f, { dir })));
+        for (let f = 0; f < 8; f++) {
+          // y is down, so a growing angle is clockwise: the way a wheel rolls to the right
+          const step = ((((a[(f + 1) % 8] - a[f]) * dir) % 360) + 360) % 360;
+          assert.ok(Math.abs(step - 45) <= 20, `${id} facing ${dir}: the wheel at ${hub} turns ${Math.round(step)} degrees from frame ${f}`);
+        }
+        // and stands still when the engine does
+        assert.equal(differ(frameOf(id, 'stand', 0, { dir }), drawn(id, { pose: 'stand', t: 3.3, dir }), -9, -1), 0);
+      }
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the ladder is one length, carried and raised', () => {
+  fakeDom();
+  try {
+    // the only wood of the crew is the ladder: two rails six apart, so its box is the rail's plus about seven
+    const c = extent(frameOf('ladder_crew', 'walk', 0), WOOD_C), r = extent(frameOf('ladder_crew', 'act', 0), WOOD_C);
+    const carried = Math.hypot(c.x1 - c.x0, c.y1 - c.y0 - 7), raised = Math.hypot(r.x1 - r.x0 - 7, r.y1 - r.y0);
+    assert.ok(Math.abs(carried - raised) <= 2, `carried it is ${carried.toFixed(1)} long, raised ${raised.toFixed(1)}`);
+    assert.ok(carried >= 43 && carried <= 48, `${carried.toFixed(1)}`);
+    // raised, its head is still 14 ahead of sx and it leans: the foot is behind sx
+    assert.ok(r.x1 >= 14 && r.x1 <= 16, `the head is at ${r.x1}`);
+    assert.ok(r.x0 <= -10, `the foot is at ${r.x0}`);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the shooters: frame 0 of act is the release, for archers, wall archers and catapult alike', () => {
+  fakeDom();
+  try {
+    // the bowmen: at t = 0 the arrow is off the string and furthest out; one frame on there is none in the air
+    for (const id of ['archers', 'def_archers']) {
+      const n = FIGURES[id].poses.act.frames;
+      const head = [];
+      for (let f = 0; f < n; f++) head.push(extent(frameOf(id, 'act', f), STEEL_C).x1);
+      for (let f = 1; f < n; f++) assert.ok(head[0] > head[f], `${id}: the arrowhead is at ${head}`);
+      assert.equal(drawn(id, { pose: 'act', t: 0 }).canvas, frameOf(id, 'act', 0).canvas);
+    }
+    // the last frame before it is the full draw: an arrow on the string (the road archer has no other steel)
+    const A = FIGURES.archers.poses.act;
+    assert.ok(extent(frameOf('archers', 'act', A.frames - 1), STEEL_C).n > 0, 'drawn and held before the loose');
+    assert.equal(extent(frameOf('archers', 'act', 1), STEEL_C).n, 0, 'after the loose the string is empty');
+    // the catapult: 0 the arm has snapped up and the cup is empty; the stone is only back once the arm is cocked again
+    const C = FIGURES.catapult.poses.act;
+    const up = (f) => -extent(frameOf('catapult', 'act', f), WOOD_C).y0, white = (f) => extent(frameOf('catapult', 'act', f), WHITE_C).n;
+    assert.ok(up(0) >= 50 && up(C.frames - 1) <= 46, `the arm: up ${up(0)}, cocked ${up(C.frames - 1)}`);
+    assert.equal(up(5), up(7), 'frame 5 is cocked');
+    assert.ok(white(7) >= white(5) + 12, `the stone is ${white(7) - white(5)} white pixels: frame 5 is cocked and empty, 7 loaded`);
+    assert.ok(white(6) >= white(5) + 12, 'frame 6 is loaded');
+    assert.ok(white(4) <= white(5) + 4, 'the arm comes down empty');
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the wall archers walk as two whole men without masonry, and their parapet is the same standing and shooting', () => {
+  fakeDom();
+  try {
+    const P = FIGURES.def_archers.poses;
+    for (let f = 0; f < P.walk.frames; f++) {
+      const w = frameOf('def_archers', 'walk', f);
+      let lit = 0;
+      for (let x = -23; x <= 22; x++) if (pixel(w, x, -1) > 0) lit++;
+      assert.ok(lit >= 2 && lit <= 20, `walk ${f}: ${lit} lit pixels on the ground row: feet, not a course of stone`);
+      // legs: green tabard hem and white hose below where the breastwork used to be
+      let low = 0;
+      for (let y = -8; y <= -2; y++) for (let x = -23; x <= 22; x++) if (pixel(w, x, y) === -1) low++;
+      assert.ok(low >= 120, `walk ${f}: ${low} empty pixels where the parapet was`);
+      assert.ok(extent(w, STEEL_C).n >= 30, 'two kettle hats');
+    }
+    assert.ok(P.walk.h >= SCALE.soldier + HALO && P.walk.h <= SCALE.gate, `walking they are ${P.walk.h} high`);
+    // the masonry: nothing of it changes between stand and any frame of act
+    const stand = frameOf('def_archers', 'stand', 0);
+    for (let f = 0; f < P.act.frames; f++) {
+      const a = frameOf('def_archers', 'act', f);
+      for (let y = -9; y <= -1; y++) for (let x = -23; x <= 22; x++) assert.equal(pixel(a, x, y), pixel(stand, x, y), `act ${f}: the breastwork at ${x},${y}`);
+      // and the shield hung on it
+      for (let y = -13; y <= -10; y++) for (let x = -2; x <= 2; x++) assert.equal(pixel(a, x, y), pixel(stand, x, y), `act ${f}: the shield at ${x},${y}`);
+    }
+    for (const [x0, x1] of [[-23, -18], [-3, 3], [17, 22]]) {
+      for (let f = 0; f < P.act.frames; f++) for (let x = x0; x <= x1; x++) assert.ok(pixel(frameOf('def_archers', 'act', f), x, -12) > -1 && pixel(stand, x, -12) > -1, `merlon at ${x}`);
+    }
+    // shooting, the kettle hats are whole: every hat pixel of 'stand' is there in every frame of 'act'
+    for (let f = 0; f < P.act.frames; f++) {
+      const a = frameOf('def_archers', 'act', f);
+      for (const man of [-11, 10]) for (let y = -29; y <= -23; y++) for (let x = man - 5; x <= man + 7; x++) {
+        if (pixel(stand, x, y) === STEEL_C) assert.equal(pixel(a, x, y), STEEL_C, `act ${f}: the hat of the man at ${man} is broken at ${x},${y}`);
+      }
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the barricade keeps its man: he carries the stakes under his chin, stands at sx by the planted row and drives it home', () => {
+  fakeDom();
+  try {
+    const face = (call, cx) => { let n = 0; for (let y = -25; y <= -20; y++) for (let x = cx - 2; x <= cx + 5; x++) if (pixel(call, x, y) === WOOD_C) n++; return n; };
+    for (let f = 0; f < 4; f++) assert.equal(face(frameOf('barricade', 'walk', f), 0), 0, `walk ${f}: no timber across his face`);
+    // planted: the man is still there, where he walked (on sx), kettle hat and all
+    const hatAt = (call) => { const e = extent(call, STEEL_C); return e.n ? (e.x0 + e.x1) / 2 : NaN; };
+    const walk = frameOf('barricade', 'walk', 0);
+    for (const pose of ['stand', 'act']) for (let f = 0; f < FIGURES.barricade.poses[pose].frames; f++) {
+      const c = frameOf('barricade', pose, f), hat = extent(c, STEEL_C);
+      assert.ok(hat.n >= 15, `${pose} ${f}: a kettle hat (${hat.n} steel pixels)`);
+      assert.ok(Math.abs(hatAt(c) - hatAt(walk)) <= 3, `${pose} ${f}: his hat is at ${hatAt(c)}, walking at ${hatAt(walk)}`);
+    }
+    // at work the two frames are a mallet up and a mallet down
+    assert.ok(differ(frameOf('barricade', 'act', 0), frameOf('barricade', 'act', 1)) >= 60, `the blow changes ${differ(frameOf('barricade', 'act', 0), frameOf('barricade', 'act', 1))} pixels`);
+    assert.ok(FIGURES.barricade.w <= 60);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the planted barricade is a whole row: four complete stakes in front of the man, and no second shield or bundle on the ground', () => {
+  fakeDom();
+  try {
+    // where the four white points are, 22 up; each stake runs down and back from its point to the ground 10 behind it
+    const TIPS = [-17, -9, 14, 22];
+    const frames = [];
+    for (const pose of ['stand', 'act']) for (let f = 0; f < FIGURES.barricade.poses[pose].frames; f++) frames.push([`${pose} ${f}`, frameOf('barricade', pose, f)]);
+    for (const [name, c] of frames) {
+      for (const tx of TIPS) {
+        assert.equal(pixel(c, tx, -22), WHITE_C, `${name}: the point of the stake at ${tx}`);
+        // the timber, pixel by pixel along its middle: nothing of the man, his maul or a shield is in front of it
+        for (let y = -17; y <= -3; y++) {
+          const x = Math.round(tx - 10 + (10 * (-2.3 - y)) / 19.7);
+          assert.equal(pixel(c, x, y), WOOD_C, `${name}: the stake that points at ${tx} is covered at ${x},${y}`);
+        }
+      }
+      // from the bar down there is nothing white but his hose, in the gap in the middle: no shield stood against
+      // the row, no banded bundle or maul head at his feet
+      for (let y = -11; y <= -1; y++) for (let x = -38; x <= 26; x++) {
+        if (x >= -4 && x <= 5) continue;
+        assert.notEqual(pixel(c, x, y), WHITE_C, `${name}: something white low on the row at ${x},${y}`);
+      }
+      // two stakes on either side of him: he is in the middle of his row, not at one end of it
+      assert.equal(TIPS.filter((tx) => tx < 0).length, TIPS.filter((tx) => tx > 5).length);
+      // his face is clear of timber, as on the way
+      let across = 0;
+      for (let y = -25; y <= -20; y++) for (let x = -2; x <= 5; x++) if (pixel(c, x, y) === WOOD_C) across++;
+      assert.equal(across, 0, `${name}: ${across} pixels of timber across his face`);
+    }
+    // the row does not move with the blow, and neither do his legs behind it: from the bar's top down the two
+    // frames of the work are the same pixels, and they are the pixels of the row at rest
+    const [, rest] = frames[0], [, up] = frames[2], [, blow] = frames[3];
+    for (let y = -11; y <= -1; y++) for (let x = -38; x <= 26; x++) {
+      assert.equal(pixel(up, x, y), pixel(blow, x, y), `the row changes with the blow at ${x},${y}`);
+      assert.equal(pixel(up, x, y), pixel(rest, x, y), `the row at work is not the row at rest at ${x},${y}`);
+    }
+    // the one shield of the piece is the badge on his chest: the castle's green device shows once
+    const CLOTH_C = hexC('cloth');
+    for (const [name, c] of frames) {
+      let device = 0;
+      for (let y = -18; y <= -8; y++) for (let x = -38; x <= 26; x++) if (pixel(c, x, y) === CLOTH_C && pixel(c, x - 1, y) === WHITE_C && pixel(c, x + 1, y) === WHITE_C) device++;
+      assert.ok(device >= 1, `${name}: his badge shows`);
+      for (let y = -18; y <= -1; y++) for (let x = -38; x <= 26; x++) {
+        if (x >= -1 && x <= 6) continue;
+        assert.ok(!(pixel(c, x, y) === CLOTH_C && pixel(c, x - 1, y) === WHITE_C && pixel(c, x + 1, y) === WHITE_C), `${name}: a second shield at ${x},${y}`);
+      }
+    }
+    assert.ok(FIGURES.barricade.w <= 60, `the barricade is ${FIGURES.barricade.w} wide`);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the swarm waves its torches: the flames sweep, they do not shuffle', () => {
+  fakeDom();
+  try {
+    const x0 = [], x1 = [];
+    for (let f = 0; f < 4; f++) { const e = extent(frameOf('swarm', 'act', f), FLAME_C); x0.push(e.x0); x1.push(e.x1); }
+    assert.ok(Math.max(...x0) - Math.min(...x0) >= 7, `the leftmost flame is at ${x0}`);
+    assert.ok(Math.max(...x1) - Math.min(...x1) >= 7, `the rightmost flame is at ${x1}`);
+    assert.ok(FIGURES.swarm.w <= 46, `the swarm is ${FIGURES.swarm.w} wide`);
+    assert.ok(differ(frameOf('swarm', 'act', 0), frameOf('swarm', 'stand', 0)) >= 250, 'waving is not standing');
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the villager\'s greeting is in his outline: an arm above his hat, swinging', () => {
+  fakeDom();
+  try {
+    const P = FIGURES.villager.poses;
+    assert.ok(P.act.h >= P.stand.h + 4 && P.act.h <= 36, `waving he is ${P.act.h} high, standing ${P.stand.h}`);
+    assert.ok(differ(frameOf('villager', 'act', 0), frameOf('villager', 'act', 1)) >= 35, `the wave changes ${differ(frameOf('villager', 'act', 0), frameOf('villager', 'act', 1))} pixels`);
+    assert.ok(differ(frameOf('villager', 'act', 0), frameOf('villager', 'stand', 0)) >= 45);
+    // the hand is above the hat: something lit in the rows over the straw
+    const hat = extent(frameOf('villager', 'stand', 0), WOOD_C).y0;
+    for (const f of [0, 1]) assert.ok(extent(frameOf('villager', 'act', f), WHITE_C).y0 <= hat - 3, `act ${f}`);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the ram\'s blow lands: sparks at the head on the stroke, and only then', () => {
+  fakeDom();
+  try {
+    // below the roof's eaves
+    const ahead = (call, x) => { let n = 0; for (let y = -25; y <= -1; y++) for (let px = x; px <= 31; px++) if (pixel(call, px, y) === WHITE_C) n++; return n; };
+    // the head is five further out on the blow than at rest: what is white beside it then, and not at rest, are the sparks
+    const sparks = ahead(frameOf('ram', 'act', 0), 24) - ahead(frameOf('ram', 'stand', 0), 19);
+    assert.ok(sparks >= 4, `${sparks} white pixels of impact`);
+    assert.equal(ahead(frameOf('ram', 'act', 2), 20), 0, 'none when it is drawn back: nothing white is ahead of the head');
+    for (const f of [1, 3]) assert.equal(ahead(frameOf('ram', 'act', f), 24 + [5, 1, -5, -2][f] - 5) - ahead(frameOf('ram', 'stand', 0), 19), 0, `none in frame ${f}`);
+    assert.ok(FIGURES.ram.w <= 60);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the knight\'s lance is one length: at rest, on the road and levelled', () => {
+  fakeDom();
+  try {
+    const len = (pose) => { const e = extent(frameOf('knights', pose, 0), WOOD_C); return Math.hypot(e.x1 - e.x0, e.y1 - e.y0); };
+    assert.ok(Math.abs(len('stand') - len('walk')) <= 1.5, `at rest ${len('stand').toFixed(1)}, on the road ${len('walk').toFixed(1)}`);
+    assert.ok(Math.abs(len('act') - len('walk')) <= 2, `levelled ${len('act').toFixed(1)}`);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('riders at work: the horse\'s legs follow walkT when it is given, the weapon follows t', () => {
+  fakeDom();
+  try {
+    for (const id of ['knights', 'patrol', 'sortie']) {
+      const P = FIGURES[id].poses;
+      assert.equal(P.act.fps, P.walk.fps, `${id}: without walkT the charge gallops at the pace of the ride`);
+      const wt = (g) => (g + 0.01) / P.walk.fps, at = (f) => (f + 0.01) / P.act.fps;
+      const base = drawn(id, { pose: 'act', t: at(0), walkT: wt(0) });
+      assert.equal(drawn(id, { pose: 'act', t: at(0) }).canvas, base.canvas, `${id}: without walkT the legs run on t`);
+      // the same moment of the stroke on another stride: the legs have moved
+      const stride = drawn(id, { pose: 'act', t: at(0), walkT: wt(2) });
+      assert.ok(differ(base, stride, -9, 0) >= 20, `${id}: the legs differ by ${differ(base, stride, -9, 0)} pixels`);
+      // and in every frame of the stroke they are the legs of the ride at that walkT
+      for (let g = 0; g < P.walk.frames; g++) {
+        const ride = drawn(id, { pose: 'walk', walkT: wt(g) });
+        for (let f = 0; f < P.act.frames; f++) assert.equal(differ(ride, drawn(id, { pose: 'act', t: at(f), walkT: wt(g) }), -6, 0), 0, `${id}: act ${f} on stride ${g}`);
+      }
+      // the same stride at another moment of the stroke: the weapon has moved, the legs have not
+      const stroke = drawn(id, { pose: 'act', t: at(2), walkT: wt(0) });
+      assert.equal(differ(base, stroke, -6, 0), 0, `${id}: the legs hold`);
+      assert.ok(differ(base, stroke) >= 20, `${id}: the stroke changes ${differ(base, stroke)} pixels`);
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('hooves do not slide: a hind hoof on the ground goes back nine pixels a frame', () => {
+  fakeDom();
+  try {
+    for (const id of RIDERS) {
+      const hooves = (f) => { const c = frameOf(id, 'walk', f); let a = Infinity, b = -Infinity; for (let x = c.x; x < c.x + c.canvas.width; x++) if (pixel(c, x, -1) > 0) { a = Math.min(a, x); b = Math.max(b, x); } return [a, b]; };
+      const h2 = hooves(2), h3 = hooves(3);
+      assert.ok(Math.abs(h2[1] - h3[1] - 9) <= 1 && Math.abs(h2[0] - h3[0] - 9) <= 1, `${id}: the hind hooves are at ${h2} and then at ${h3}`);
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the king lying down is on the ground row like everyone, and still stirs', () => {
+  fakeDom();
+  try {
+    const a = drawn('king_down', { pose: 'stand', t: 0 }), b = drawn('king_down', { pose: 'stand', t: 1.3 });
+    assert.equal(a.y + a.canvas.height - 1, 0, 'the halo row is on sy');
+    let body = 0;
+    for (let x = a.x; x < a.x + a.canvas.width; x++) if (pixel(a, x, -1) > 0) body++;
+    assert.ok(body >= 20, 'he lies on the row above it');
+    assert.ok(differ(a, b) > 0);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the sheet warms the sprites before it times them', () => {
+  const html = readFileSync(new URL('../lab/figures.html', import.meta.url), 'utf8');
+  const bench = html.slice(html.indexOf('if (query.get("bench"))'));
+  assert.ok(/import \{[^}]*\bwarmFigures\b[^}]*\} from "\.\.\/src\/figures\.js"/.test(html), 'figures.html imports warmFigures');
+  assert.ok(bench.indexOf('warmFigures(') > 0 && bench.indexOf('warmFigures(') < bench.indexOf('drawAll('), 'and calls it before the first figure is drawn or timed');
 });
 
 // ------------------------------------------------------------------ present

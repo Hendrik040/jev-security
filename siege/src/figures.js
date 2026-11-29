@@ -55,10 +55,14 @@
 // figure facing right into the Buf `b`, feet on y = 0 and its middle on x = 0,
 // and add one entry to DEFS at the bottom of the figures section:
 //
-//   id: { role, bodies, poses: { walk: [frames, fps], stand: [...], act: [...] }, draw }
+//   id: { role, bodies, poses: { walk: [frames, fps, step], stand: [frames, fps], act: [...] }, draw }
 //
 // Every pose a figure can be asked for is listed there with its frame count
-// and frame rate; 'carry' and 'ride' fall back to 'walk' unless listed. A pose
+// and frame rate; 'carry' and 'ride' fall back to 'walk' unless listed. The
+// walk also says how many pixels of road one of its frames is worth (step):
+// draw it so that a foot, a hoof or a wheel's rim goes back by that much from
+// one frame to the next, and FIGURES[id].poses.walk.stride (step x fps, in
+// pixels per second of walkT) is the speed at which nothing slides. A pose
 // with `clamp: true` ({ n, fps, clamp }) is not a loop: its frames are spread
 // over t = 0..1 and held at the ends (the portcullis). Inside draw, anything
 // drawn while b.prop is 1 keeps its colour when the figure is called out;
@@ -304,13 +308,18 @@ class Buf {
 // -------------------------------------------------------------------- people
 
 // Four walk frames: [near foot dx, lift], [far foot dx, lift], body bob.
-// The feet are never together: between the two full strides the trailing
-// foot is lifted and still behind, so every frame reads as a step.
+// THE CYCLE IS EVEN, so that feet do not slide: a foot on the ground goes back
+// STEP pixels in every frame (+4, 0, -4) and comes forward again, lifted, in
+// one. Whoever moves the figure STEP pixels per frame sees its feet stand
+// still on the road; that speed is published as FIGURES[id].poses.walk.stride.
+// Frames 0 and 2 are the two contacts, both feet down and a step apart; in 1
+// and 3 one foot is under him and the other passes it in the air, knee up.
+const STEP = 4;
 const WALK = [
-  { n: [3, 0], f: [-3, 0], bob: 0 },
-  { n: [1, 0], f: [-2, 2], bob: -1 },
-  { n: [-3, 0], f: [3, 0], bob: 0 },
-  { n: [-2, 2], f: [1, 0], bob: -1 },
+  { n: [STEP, 0], f: [-STEP, 0], bob: 0 },
+  { n: [0, 0], f: [-1, 3], bob: -1 },
+  { n: [-STEP, 0], f: [STEP, 0], bob: 0 },
+  { n: [-1, 3], f: [0, 0], bob: -1 },
 ];
 const STILL = { n: [2, 0], f: [-1, 0], bob: 0 };
 
@@ -379,14 +388,24 @@ function hat(b, g, kind, mat = WHITE) {
   }
 }
 
+/** The head of the man with the joints g: a face with an eye and a nose, so it is never just a ball. */
+function face(b, g) {
+  b.ell(g.hcx, g.hcy, g.hr, g.hr, WHITE, { sh: -0.5, hi: 2 });
+  b.put(g.hcx + Math.floor(g.hr) + 1, g.hcy + 1, WHITE, 2);
+  b.commit({ rim: true });
+  b.put(g.hcx + 2, g.hcy, INK);
+  b.commit();
+}
+
 /**
  * One person with the feet at (x, gy). o: ph (walk frame, or null to stand),
  * body / legs / arms (materials), hat, lean (how far the shoulders are ahead
- * of the hips), crouch, stride, hem (rows of skirt below the hip), belt
+ * of the hips), crouch, step (pixels a planted foot goes back per walk frame,
+ * STEP unless he takes short steps), hem (rows of skirt below the hip), belt
  * (material of the belt line, 0 for none), hatProp (the hat is a prop), sink
  * (rows the head sits lower between the shoulders), nh /
  * fh (near / far hand, relative to the shoulder joint; null leaves the arm
- * out), ne / fe (elbows), nf / ff ([dx, lift] of the near / far foot, instead
+ * out), ne / fe (elbows), farLit (the far arm is out of his shade: raised), nf / ff ([dx, lift] of the near / far foot, instead
  * of the walk cycle), and the hooks behind, mid, front, each called with
  * (b, g) and b.prop = 1: what a hook draws is a prop unless it sets
  * b.prop = 0 itself. Returns g, the joints.
@@ -394,7 +413,7 @@ function hat(b, g, kind, mat = WHITE) {
 function man(b, x, gy, o = {}) {
   const L = o.L ?? 10, T = o.T ?? 9, hw = o.hw ?? 3, hr = o.hr ?? 3.2;
   const P = o.ph == null ? STILL : WALK[o.ph & 3];
-  const st = (o.stride ?? 3) / 3, lean = o.lean ?? 0;
+  const st = (o.step ?? STEP) / STEP, lean = o.lean ?? 0;
   const hipY = gy - L + P.bob + (o.crouch ?? 0) + (o.bob ?? 0);
   const shTop = hipY - T, shY = shTop + 2;
   const tcx = x + lean;
@@ -403,13 +422,13 @@ function man(b, x, gy, o = {}) {
   const legM = o.legs ?? WHITE, armM = o.arms ?? WHITE, body = o.body ?? WHITE, sole = gy - 1;
   const hem = o.hem ?? 2;
   const nf = o.nf ?? [P.n[0] * st, P.n[1]], ff = o.ff ?? [P.f[0] * st, P.f[1]];
-  const swing = o.ph == null ? 0 : P.n[0] * 0.7 * st;
+  const swing = o.ph == null ? 0 : P.n[0] * 0.6 * st;
   const fh = o.fh === null ? null : o.fh ? [x + o.fh[0], shY + o.fh[1]] : [x - 1 + swing, shY + 7];
   const nh = o.nh === null ? null : o.nh ? [x + o.nh[0], shY + o.nh[1]] : [x + 1 - swing, shY + 7];
   g.fh = fh; g.nh = nh;
   const hook = (fn) => { if (fn) { b.prop = 1; fn(b, g); b.prop = 0; } };
   b.prop = 0;
-  if (fh) arm(b, tcx - 2, shY, fh[0], fh[1], armM, true, o.fe && [x + o.fe[0], shY + o.fe[1]]);
+  if (fh) arm(b, tcx - 2, shY, fh[0], fh[1], armM, !o.farLit, o.fe && [x + o.fe[0], shY + o.fe[1]]);
   leg(b, x - 1, hipY, x + ff[0], sole, ff[1], legM, true);
   hook(o.behind);
   leg(b, x + 1, hipY, x + nf[0], sole, nf[1], legM, false);
@@ -418,12 +437,7 @@ function man(b, x, gy, o = {}) {
   b.side(0.4);
   b.commit({ rim: true, edge: true });
   if (o.belt !== 0) { b.rect(x - hw + 1, hipY - 2, 2 * hw - 1, 1, o.belt ?? INK); b.commit(); }
-  // head: a face with an eye and a nose, so it is never just a ball
-  b.ell(hcx, hcy, hr, hr, WHITE, { sh: -0.5, hi: 2 });
-  b.put(hcx + Math.floor(hr) + 1, hcy + 1, WHITE, 2);
-  b.commit({ rim: true });
-  b.put(hcx + 2, hcy, INK);
-  b.commit();
+  face(b, g);
   // a hat that is the figure's mark (o.hatProp) keeps its colour when he is called out
   b.prop = o.hatProp ? 1 : 0;
   hat(b, g, o.hat ?? 'hair');
@@ -443,6 +457,12 @@ function man(b, x, gy, o = {}) {
 
 const DEPTH = [7, -4];
 
+// A near wheel shows which way it is turned: its four spokes stand as + or x,
+// and one of them is white from the hub to a nail on the rim. `turn` counts
+// eighths of a turn, clockwise as the figure rolls the way it faces; a wheel
+// of r 4.5 rolls 3.5 pixels of road in an eighth.
+const SPOKE = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+
 function wheel(b, cx, cy, r, turn, far) {
   if (far) {
     b.ell(cx, cy, r, r, WOOD, { lv: 1 });
@@ -455,10 +475,11 @@ function wheel(b, cx, cy, r, turn, far) {
   b.commit();
   const n = Math.floor(r - 1.6);
   for (let i = -n; i <= n; i++) {
-    if (turn) { b.put(cx + i, cy + i, WOOD); b.put(cx + i, cy - i, WOOD); }
+    if (turn & 1) { b.put(cx + i, cy + i, WOOD); b.put(cx + i, cy - i, WOOD); }
     else { b.put(cx + i, cy, WOOD); b.put(cx, cy + i, WOOD); }
   }
-  b.put(cx, cy, WHITE, 3);
+  const [ux, uy] = SPOKE[turn & 7];
+  for (let i = 0; i <= n + 1; i++) b.put(cx + ux * i, cy + uy * i, WHITE, 3);
   b.commit();
 }
 
@@ -552,10 +573,17 @@ function drawGuard(b, pose, f, fake) {
 function drawVillager(b, pose, f) {
   // white smock, green hose, a straw hat, a basket on his arm at the hip: nothing at head height but the hat,
   // and no green on the chest, which is the garrison's mark
+  // his greeting ('act') is in his outline: the free arm right up, the open hand above the hat, swinging
   const wave = pose === 'act';
   man(b, 0, 0, {
     ph: pose === 'walk' ? f : null, legs: CLOTH, hat: 'straw', hatProp: true, nh: [5, 5], ne: [2, 6],
-    fh: wave ? [[6, -9], [8, -8]][f & 1] : undefined, fe: wave ? [5, -2] : undefined,
+    fh: wave ? [[6, -14], [11, -12]][f & 1] : undefined, fe: wave ? [[8, -4], [9, -3]][f & 1] : undefined, farLit: wave,
+    behind(b2, g) {
+      if (!wave) return;
+      b2.prop = 0;
+      b2.rect(g.fh[0] - 1, g.fh[1] - 2, 3, 3, WHITE, 2);
+      b2.commit({ rim: true });
+    },
     front(b2, g) {
       const cx = g.nh[0] + 2, top = g.nh[1] + 2;
       // the handle over his hand, the basket under it, a white cloth over what is in it
@@ -604,12 +632,13 @@ function drawScout(b, pose, f) {
     return;
   }
   // the run: the body thrown forward at about 45 degrees, the head well above the hips, one leg under
-  // him and one behind, the cloak a white wedge straight out from his shoulders, the glass ahead of his face
+  // him and one behind, the cloak a white wedge straight out from his shoulders, the glass ahead of his face.
+  // A foot lands at +5, is at -2 a frame later and then in the air: seven pixels of road to a frame.
   const R = [
     { nf: [5, -1], nk: [4, -6], ff: [-9, -5], fk: [-4, -6], dy: 0 },
-    { nf: [-1, -1], nk: [2, -6], ff: [1, -6], fk: [5, -8], dy: -1 },
+    { nf: [-2, -1], nk: [2, -6], ff: [1, -6], fk: [5, -8], dy: -1 },
     { nf: [-9, -5], nk: [-4, -6], ff: [5, -1], fk: [4, -6], dy: 0 },
-    { nf: [1, -6], nk: [5, -8], ff: [-1, -1], fk: [2, -6], dy: -1 },
+    { nf: [1, -6], nk: [5, -8], ff: [-2, -1], fk: [2, -6], dy: -1 },
   ][f & 3];
   const x = -3, y = R.dy, fl = f & 1 ? 1 : -1;
   const hip = [x, -11 + y], neck = [x + 6, -18 + y], head = [x + 9, -22 + y];
@@ -688,13 +717,14 @@ function quiver(b2, g) {
 
 function drawArcher(b, pose, f) {
   if (pose === 'act') {
-    // shooting over the wall: aim high, draw, loose, reach for the next
+    // shooting over the wall, aimed high. FRAME 0 IS THE RELEASE: 0 the arrow just off the string, 1 the
+    // string empty and the hand where it let go, 2 reaching back for the next, 3 drawn and held
     const ax = 0.574, ay = -0.819, step = f & 3;
-    const drawn = step < 2, loosed = step === 2;
+    const loosed = step === 0, reach = step === 2, drawn = step === 3;
     man(b, 0, 0, {
       ph: null, hat: 'cap', nf: [4, 0], ff: [-3, 0], lean: -1,
       fh: [7, -7], fe: [4, -2],
-      nh: drawn ? [1, 0] : loosed ? [2, -1] : [-4, -2], ne: drawn ? [-3, 1] : loosed ? [-2, 3] : [-2, 4],
+      nh: drawn ? [1, 0] : reach ? [-4, -2] : [2, -1], ne: drawn ? [-3, 1] : reach ? [-2, 4] : [-2, 3],
       behind: quiver,
       mid(b2, g) {
         const gx = g.fh[0], gy2 = g.fh[1];
@@ -721,21 +751,26 @@ const KNOT = [[-11, -3, 0], [10, -4, 2], [0, 0, 1]];
 
 function drawCrowd(b, pose, f, kind) {
   const walk = pose === 'walk', act = pose === 'act';
+  // at work the swarm WAVES its torches: each man sweeps his torch arm four pixels to either side of where
+  // he carries it, the stick tilting with the hand and the flame trailing behind the sweep; the three are
+  // a frame apart. The festival sways its pennants gently, two pixels.
+  const wild = act && kind === 'swarm';
   KNOT.forEach(([x, gy, off], i) => {
-    const sway = act ? [-2, 0, 2, 0][(f + i) & 3] : 0;
+    const k = (f + i) & 3;
+    const sway = act ? [-1, 0, 1, 0][k] * (wild ? 4 : 2) : 0, vel = wild ? [0, 1, 0, -1][k] : 0;
     man(b, x, gy, {
-      ph: walk ? f + off : null, L: 8, T: 8, hr: 3, belt: 0, nh: [4 + sway, -6], ne: [5, -1],
-      fh: act ? [-4 - sway, -5] : undefined, fe: act ? [-5, 0] : undefined,
+      ph: walk ? f + off : null, L: 8, T: 8, hr: 3, belt: 0, nh: [(wild ? 3 : 4) + sway, -6 + (wild && sway ? 1 : 0)], ne: wild ? [5 + sway / 2, -1] : [5, -1],
+      fh: act ? [-4 - (wild ? sway / 2 : sway), -5] : undefined, fe: act ? [-5, 0] : undefined,
       front(b2, g) {
         const hx = g.nh[0], hy = g.nh[1];
         if (kind === 'swarm') {
           // a torch: a short stick and a flame that licks left and right
-          b2.rect(hx, hy - 4, 2, 6, WOOD, 2);
+          const tx = hx + Math.round(sway / 2), lick = k & 1;
+          b2.bar(hx, hy + 1, tx, hy - 4, WOOD, 2, 2);
           b2.commit({ rim: true });
-          const lick = (f + i) & 1;
-          b2.ell(hx + 0.5, hy - 7.5, 2.7, 3.3, FLAME, { lv: 2 });
-          b2.poly([[hx - 1.5, hy - 9], [hx + (lick ? -2 : 3) - sway, hy - 14], [hx + 2.5, hy - 9]], FLAME, 2);
-          b2.rect(hx, hy - 8, 2, 3, WHITE, 3);
+          b2.ell(tx + 0.5, hy - 7.5, 2.7, 3.3, FLAME, { lv: 2 });
+          b2.poly([[tx - 1.5, hy - 9], [tx + (wild ? (vel ? -4 * vel : Math.sign(sway)) + 0.5 : (lick ? -2 : 3) - sway), hy - 14], [tx + 2.5, hy - 9]], FLAME, 2);
+          b2.rect(tx, hy - 8, 2, 3, WHITE, 3);
           b2.commit({ rim: true });
         } else {
           // a pennant on a pole, trailing behind
@@ -775,9 +810,10 @@ function drawLadder(b, pose, f) {
   if (pose === 'act') {
     // raised against the wall: one man steadies the foot, one climbs
     const step = f & 1;
-    const foot = [-4, -1], top = [11, -41];
+    // THE SAME LADDER as on the road, 45 long: its foot 7 px behind sx, its head 14 ahead and 41 up
+    const foot = [-10, -1], top = [11, -41];
     const at = (u) => [foot[0] + (top[0] - foot[0]) * u, foot[1] + (top[1] - foot[1]) * u];
-    man(b, -15, 0, { ph: null, lean: 1, nf: [3, 0], ff: [-3, 0], nh: [11, 1], ne: [6, 4], fh: [11, 4], fe: [5, 6] });
+    man(b, -18, 0, { ph: null, lean: 1, nf: [3, 0], ff: [-3, 0], nh: [11, 1], ne: [6, 4], fh: [11, 4], fe: [5, 6] });
     b.prop = 1;
     ladder(b, foot[0] + 3, foot[1], top[0] + 3, top[1], 6);
     b.prop = 0;
@@ -816,7 +852,7 @@ function drawLadder(b, pose, f) {
     man(b, 11, 0, { ph: walk ? f + 2 : null, nh: null, fh: [1, -13], fe: [0, -6] }),
   ];
   b.prop = 1;
-  ladder(b, -25, rail(-25), 25, rail(25), 6);
+  ladder(b, -22, rail(-22), 22, rail(22), 6);
   b.prop = 0;
   // the near arms reach up to the lower rail
   for (const g of crew) arm(b, g.tcx + 1, g.shY, g.x + 4, Math.round(rail(g.x + 4)), WHITE, false, [g.x + 5, g.shY - 4]);
@@ -827,8 +863,10 @@ const GALLOP = [
   { bob: -1, legs: [[-5, -12, -8, -7, -11, -3], [8, -12, 12, -9, 16, -6], [-7, -12, -11, -7, -14, -3], [6, -12, 10, -8, 14, -4]] },
   { bob: 0, legs: [[-5, -12, -7, -7, -4, -5], [8, -12, 11, -6, 12, -2], [-7, -12, -10, -7, -7, -4], [6, -12, 9, -6, 9, -2]] },
   { bob: 0, legs: [[-5, -12, -2, -7, 0, -2], [8, -12, 9, -7, 7, -4], [-7, -12, -4, -7, -3, -2], [6, -12, 7, -7, 5, -4]] },
-  { bob: -1, legs: [[-5, -12, -5, -7, -6, -2], [8, -12, 12, -10, 11, -7], [-7, -12, -7, -7, -9, -2], [6, -12, 10, -9, 9, -5]] },
+  { bob: -1, legs: [[-5, -12, -6, -7, -9, -2], [8, -12, 12, -10, 11, -7], [-7, -12, -8, -7, -12, -2], [6, -12, 10, -9, 9, -5]] },
 ];
+// The hooves stick at nine pixels of road to a frame: the hind pair lands in frame 2 and is nine further
+// back in frame 3, pushing off; the fore pair touches in frame 1 only, and frame 0 is all four in the air.
 const STANDING = { bob: 0, legs: [[-5, -12, -4, -7, -4, -2], [8, -12, 9, -7, 9, -2], [-7, -12, -8, -7, -7, -2], [6, -12, 6, -7, 6, -2]] };
 
 /**
@@ -960,15 +998,18 @@ function rider(b, o) {
   }
 }
 
-function drawKnight(b, pose, f) {
+// g: in 'act' the three riders that fight at the gallop get the frame of the horse's stride apart from the
+// frame of the stroke (drawFigure takes it from walkT), so the legs carry on from the ride
+function drawKnight(b, pose, f, g) {
   if (pose === 'act') {
-    // the charge: lance levelled, rider low, a thrust on every other stride
+    // the charge: lance levelled, rider low, a thrust on every other frame pair
     const th = f & 2 ? 0 : 2;
-    rider(b, { gait: GALLOP[f & 3], lean: 1, lance: [-8 + th, -23, 23 + th, -24] });
+    rider(b, { gait: GALLOP[g & 3], lean: 1, lance: [-8 + th, -23, 23 + th, -24] });
   } else if (pose === 'walk') {
     rider(b, { gait: GALLOP[f & 3], lance: [-10, -20, 21, -29] });
   } else {
-    rider(b, { gait: STANDING, nod: f & 1, flick: f & 1, lance: [-8, -17, 15, -34] });
+    // the lance is 32 long in every pose
+    rider(b, { gait: STANDING, nod: f & 1, flick: f & 1, lance: [-10, -14, 15, -34] });
   }
 }
 
@@ -980,15 +1021,17 @@ function drawRam(b, pose, f) {
   // under it a thick log slung on two ropes that sticks out at both ends, a heavy steel head on the front
   // one. The man who swings it walks inside, behind the log: his head shows over it, his legs under it.
   const walk = pose === 'walk', act = pose === 'act';
-  const turn = walk ? f & 1 : 0;
+  const turn = walk ? f & 7 : 0, blow = act && (f & 3) === 0;
   const sw = act ? RAM_SWING[f & 3] : walk ? [0, 1, 0, -1][f & 3] : 0;
   const top = -18 - (Math.abs(sw) >= 4 ? 1 : 0); // the log's top row; it rises at the ends of its swing
   const DX = 6, DY = -3;
   b.prop = 0;
   wheel(b, -11 + DX, -5 + DY, 4.5, turn, true);
   wheel(b, 7 + DX, -5 + DY, 4.5, turn, true);
-  const lean = act ? Math.sign(sw) : 1;
-  const g = man(b, -2, 0, { ph: walk ? f : null, lean, stride: 2, nh: null, fh: [5 + sw * 0.4, 1], fe: [3, 3], nf: walk ? undefined : [2, 0], ff: walk ? undefined : [-2, 0] });
+  // he heaves with it: thrown forward on the blow, back on his heels when it is drawn back
+  const lean = act ? [3, 2, 0, 1][f & 3] : 1;
+  // (his step is the engine's: 3.5 px of road to a frame, two steps to half a turn of the wheels)
+  const g = man(b, -2, 0, { ph: walk ? f : null, lean, step: 3.5, nh: null, fh: [5 + sw * 0.4, 1], fe: [3, 3], nf: walk ? undefined : [2, 0], ff: walk ? undefined : [-2, 0] });
   // THE RAM: two ropes from the ridge, the log, its head
   b.prop = 1;
   for (const x of [-10, 7]) { b.bar(x, -26, x + sw, top - 1, WHITE, 2, 1); b.commit(); }
@@ -1005,6 +1048,14 @@ function drawRam(b, pose, f) {
   b.commit({ rim: true, edge: true });
   b.rect(17 + sw, top, 2, 2, WHITE, 3);
   b.commit();
+  if (blow) {
+    // the blow lands: sparks above and below the point, inside the figure's sixty pixels
+    b.bar(26 + sw - 5, top - 3, 28 + sw - 5, top - 5, WHITE, 3, 1);
+    b.bar(26 + sw - 5, top + 8, 28 + sw - 5, top + 10, WHITE, 3, 1);
+    b.put(24 + sw, top - 1, WHITE, 3);
+    b.put(24 + sw, top + 6, WHITE, 3);
+    b.commit();
+  }
   b.prop = 0;
   // his hands on the log
   arm(b, g.tcx + 1, g.shY, g.x + 4 + sw * 0.4, top, WHITE, false, [g.tcx + 4, g.shY + 3]);
@@ -1021,19 +1072,21 @@ function drawRam(b, pose, f) {
   for (let x = -15; x <= 12; x += 5) b.bar(x, -26, x + 2, -31, INK, 2, 1);
   b.commit();
   wheel(b, -11, -5, 4.5, turn, false);
-  wheel(b, 7, -5, 4.5, turn, false);
+  wheel(b, 7, -5, 4.5, turn + 3, false);
 }
 
 function drawCatapult(b, pose, f) {
-  const walk = pose === 'walk';
-  const turn = walk ? f & 1 : 0;
-  // the arm: 0 cocked and loaded, 1 half way, 2 up and empty, 3 up, just past the stop
-  const state = pose === 'act' ? [3, 2, 2, 2, 1, 0, 0, 0][f & 7] : 0;
+  const walk = pose === 'walk', act = pose === 'act';
+  const turn = walk ? f & 7 : 0;
+  // the arm: 0 cocked, 1 half way, 2 up and empty, 3 up, just past the stop. The stone is in the cup only
+  // while the arm is cocked, and in 'act' only from frame 6: the arm comes down empty and is loaded then.
+  const state = act ? [3, 2, 2, 2, 1, 0, 0, 0][f & 7] : 0;
+  const loaded = state === 0 && (!act || (f & 7) >= 6);
   const [DX, DY] = DEPTH;
   b.prop = 0;
   wheel(b, -10 + DX, -5 + DY, 4.5, turn, true);
   wheel(b, 10 + DX, -5 + DY, 4.5, turn, true);
-  man(b, -23, 0, { ph: walk ? f : null, lean: 2, nh: [7, 3], fh: [8, 1], nf: walk ? undefined : [3, 0], ff: walk ? undefined : [-3, 0] });
+  man(b, -23, 0, { ph: walk ? f : null, lean: 2, step: 3.5, nh: [7, 3], fh: [8, 1], nf: walk ? undefined : [3, 0], ff: walk ? undefined : [-3, 0] });
   // the bed: a plank deck seen from above, and its front end
   b.poly([[-16, -12], [15, -12], [15 + DX, -12 + DY], [-16 + DX, -12 + DY]], WOOD, 2);
   b.commit({ rim: true, edge: true });
@@ -1068,7 +1121,7 @@ function drawCatapult(b, pose, f) {
     if (i * i + j * j <= 14 && i * nx + j * ny <= 0.6) b.put(Math.round(cx) + i, Math.round(cy) + j, WOOD, 2);
   }
   b.commit({ rim: true });
-  if (state < 2) {
+  if (loaded) {
     b.ell(cx + nx * 2.6, cy + ny * 2.6, 3.3, 3.3, WHITE, {});
     b.commit({ rim: true, edge: true });
   } else {
@@ -1090,7 +1143,7 @@ function drawCatapult(b, pose, f) {
   b.put(ax, ay - 1, WHITE, 3);
   b.commit();
   wheel(b, -10, -5, 4.5, turn, false);
-  wheel(b, 10, -5, 4.5, turn, false);
+  wheel(b, 10, -5, 4.5, turn + 3, false);
 }
 
 // -------------------------------------------------------------- the garrison
@@ -1156,11 +1209,11 @@ function sword(b, hx, hy, tx, ty) {
 // and forward, when he rides the scouts down (the attackers' knights couch
 // theirs under the arm). His horse wears the castle's green too: a long
 // blanket and a breast band.
-function drawPatrol(b, pose, f) {
+function drawPatrol(b, pose, f, g) {
   const act = pose === 'act', stand = pose === 'stand';
   const flut = f & 1 ? 1 : -1;
   rider(b, {
-    gait: stand ? STANDING : GALLOP[f & 3], nod: stand ? f & 1 : 0, flick: stand ? f & 1 : 0, lean: act ? 1 : 0,
+    gait: stand ? STANDING : GALLOP[(act ? g : f) & 3], nod: stand ? f & 1 : 0, flick: stand ? f & 1 : 0, lean: act ? 1 : 0,
     torso: CLOTH, legs: WHITE, blanket: true, helm: 'kettle', chamfron: false, shield: false,
     kit(b2, y) {
       const L = act ? 1 : 0;
@@ -1188,11 +1241,11 @@ function drawPatrol(b, pose, f) {
 // ---- sortie: the castle's knights. Great helm with a green plume, the horse
 // in a green trapper to the knees, the castle's shield on the arm, a drawn
 // sword: at the shoulder on the way, swung at the engine in the charge.
-function drawSortie(b, pose, f) {
+function drawSortie(b, pose, f, g) {
   const act = pose === 'act', stand = pose === 'stand';
   const L = act ? 1 : 0;
   rider(b, {
-    gait: stand ? STANDING : GALLOP[f & 3], nod: stand ? f & 1 : 0, flick: stand ? f & 1 : 0, lean: L,
+    gait: stand ? STANDING : GALLOP[(act ? g : f) & 3], nod: stand ? f & 1 : 0, flick: stand ? f & 1 : 0, lean: L,
     capar: true, cloth: WHITE, plumeMat: CLOTH, shield: 'device',
     kit(b2, y) {
       // 0 the sword at the shoulder, sloped forward (under the gate's arch), 1 back for the cut, 2 the cut
@@ -1256,36 +1309,77 @@ function drawLoneScout(b, pose, f) {
   });
 }
 
-// ---- barricade: a row of sharpened stakes lashed to a bar, points to the
-// enemy, the castle's shield hung on it and its pennon at the end. On the
-// way it is one man with the stakes in a bundle on his shoulder.
+// ---- barricade: a row of four sharpened stakes lashed to a bar, points to
+// the enemy, the castle's pennon on a pole at the home end, AND THE MAN WHO
+// PLANTED IT. On the way ('walk') he carries the stakes in a bundle on his
+// shoulder, under his chin. Planted ('stand', 'act') he is still on sx, and
+// THE ROW IS DRAWN OVER HIM: two stakes on either side of him, all four whole
+// in every frame, the bar across his legs; only his body from the belt up and
+// his kettle hat rise behind it, in the gap in the middle, and the badge on
+// his chest is the one shield of the piece. At rest his hands are on the bar
+// and the maul is down behind it; at work he beats the next stake home (act 0
+// the maul up over his head, 1 the blow on its top). Nobody turns into a
+// fence, and nothing stands or lies in front of the row.
+function maul(b, hx, hy, ax, ay, len = 8) {
+  // a wooden maul, its head bound with a white band: the mason's hammer is steel
+  const ex = hx + ax * len, ey = hy + ay * len, px = -ay, py = ax;
+  b.bar(hx - ax * 2, hy - ay * 2, ex, ey, WOOD, 2, 2);
+  b.commit({ rim: true });
+  const Q = (c, a) => [ex + px * c + ax * a, ey + py * c + ay * a];
+  b.poly([Q(4, -2), Q(4, 3), Q(-4, 3), Q(-4, -2)], WOOD, 2);
+  b.commit({ rim: true });
+  b.bar(Q(3, 0)[0], Q(3, 0)[1], Q(-3, 0)[0], Q(-3, 0)[1], WHITE, 3, 1);
+  b.commit();
+}
+
+// where the four stakes cross the bar; each stands on the ground 4 behind that and points 8 ahead of it, 22 up
+const ROW = [-23, -15, 8, 16];
+const SPARKS = [[10, -31], [19, -31], [20, -27], [19, -23]];
+
 function drawBarricade(b, pose, f) {
   if (pose === 'walk') {
     man(b, 0, 0, {
-      ...GARRISON, ph: f, nh: [6, -1], ne: [6, 4], fh: [-4, -1], fe: [-5, 3],
+      ...GARRISON, ph: f, nh: [6, 2], ne: [6, 6], fh: [-4, 2], fe: [-5, 5],
       mid(b2, g) {
-        for (const d of [3, 0]) stake(b2, g.x - 15, g.shTop + 4 - d, g.x + 15, g.shTop - d);
-        b2.rect(g.x - 9, g.shTop - 1, 2, 6, WHITE, 2);
+        // across his shoulder, tails low behind and points ahead, all of it under the chin
+        for (const d of [3, 0]) stake(b2, g.x - 15, g.shTop + 8 - d, g.x + 15, g.shTop + 4 - d);
+        b2.rect(g.x - 9, g.shTop + 3, 2, 6, WHITE, 2);
         b2.commit({ rim: true });
       },
       front: badge,
     });
     return;
   }
-  const fl = f & 1;
+  const act = pose === 'act', fl = f & 1, blow = act && fl === 1, up = act && !blow;
+  // the pennon on its pole at the home end of the bar
   b.prop = 0;
-  const X = [-12, -3, 6, 15];
-  // two props on the far side, in shade
-  for (const cx of [-12, 15]) timber(b, cx + 7, -2.2, cx, -11, 2.6, true);
-  // the bar
-  timber(b, -18, -9, 19, -9, 3.6);
-  // the stakes, all leaning the same way, points up and out
-  for (const cx of X) stake(b, cx - 4, -2.3, cx + 8, -22);
-  // the castle's pennon on a pole at the home end, and its shield on the bar
-  b.bar(-17, -10, -17, -28, WOOD, 2, 2);
+  b.bar(-28, -10, -28, -28, WOOD, 2, 2);
   b.commit({ rim: true });
-  pennon(b, -18, -28, 10, fl ? 1 : -1);
-  shield(b, 2, -13);
+  pennon(b, -29, -28, 6, fl ? 1 : -1);
+  // the man, where he walked. He and his maul come first: the whole row is in front of them
+  man(b, 0, 0, {
+    ...GARRISON, ph: null, nf: [3, 0], ff: [-3, 0], sink: blow ? 1 : 0,
+    nh: up ? [5, -9] : blow ? [8, -8] : [5, 5], ne: up ? [6, -3] : blow ? [8, -2] : [4, 2],
+    fh: up ? [3, -9] : blow ? [7, -7] : [-4, 5], fe: up ? [-3, -5] : blow ? [5, 0] : [-4, 2],
+    front(b2, g) {
+      badge(b2, g);
+      b2.prop = 0;
+      if (up) maul(b2, g.nh[0], g.nh[1], -0.34, -0.94);
+      else if (blow) {
+        // down on the top of the stake in front of him
+        maul(b2, g.nh[0] + 1, g.nh[1], 1, -0.1, 5);
+        for (const [i, j] of SPARKS) b2.put(i, j, WHITE, 3);
+        b2.commit();
+      }
+    },
+  });
+  b.prop = 0;
+  // two props on the far side, in shade
+  for (const cx of [ROW[0], ROW[3]]) timber(b, cx + 5, -2.2, cx - 1, -11, 2.6, true);
+  // the bar
+  timber(b, -29, -9, ROW[3] + 4, -9, 3.6);
+  // the stakes, all leaning the same way, points up and out
+  for (const cx of ROW) stake(b, cx - 4, -2.3, cx + 6, -22);
 }
 
 // ---- brace: two men shoring the gate from inside (the gate is ahead of
@@ -1349,35 +1443,55 @@ function drawPortcullis(b, pose, f) {
   if (top >= -H + 3) shield(b, 0, top);
 }
 
-// ---- def_archers: two archers on the wall-walk, seen from the waist up
-// behind the parapet. (sx, sy) is the middle of the stretch of parapet at
-// the wall's top: sy is the wall's top row, the men stand behind it. They
-// shoot down and outwards, the way the figure faces.
+// ---- def_archers: two archers of the garrison. ON THE WAY ('walk') they are
+// two whole men on foot, sy the ground under them: kettle hat, green tabard,
+// the device on the chest, the strung bow upright in the far hand, and no
+// masonry. AT THEIR POST ('stand', 'act') they stand in the same places behind
+// a stretch of parapet that comes with the sprite: (sx, sy) is the middle of
+// it at the wall's top, sy the wall's top row, and they are seen from the
+// waist up. The parapet, its merlons and the shield hung on it are the same
+// pixels in 'stand' and in every frame of 'act'. They shoot down and
+// outwards, the way the figure faces; shooting, the men stand as upright as
+// at rest and only the arms and the bow move.
 function drawWallArchers(b, pose, f) {
   const walk = pose === 'walk', act = pose === 'act';
   for (const [x, off] of [[-11, 2], [10, 0]]) {
-    const o = { ...GARRISON, ph: walk ? f + off : null };
+    const o = { ...GARRISON, ph: walk ? f + off : null, fh: [9, -3], fe: [5, 1] };
     if (act) {
-      const ax = 0.83, ay = 0.56, step = (f + off) & 3, drawn = step < 2, loosed = step === 2;
+      // FRAME 0 IS THE RELEASE of the man in front (off 0): 0 the arrow just off the string, 1 the string
+      // empty, 2 reaching for the next, 3 drawn and held. The man behind him is half a loop later.
+      const ax = 0.83, ay = 0.56, step = (f + off) & 3, loosed = step === 0, reach = step === 2, drawn = step === 3;
+      const hand = drawn ? [3, -4] : reach ? [-4, -5] : [5, -3], elbow = drawn ? [-3, -3] : reach ? [-2, 0] : [0, -1];
       Object.assign(o, {
-        lean: 1, fh: [8, -3], fe: [4, -1],
-        nh: drawn ? [1, -7] : loosed ? [2, -5] : [-4, -3], ne: drawn ? [-3, -5] : loosed ? [-2, -2] : [-2, 2],
+        // the bow arm straight out ahead of him: the whole bow is clear of his chest
+        fh: [10, 0], fe: [6, 0], nh: null,
         mid(b2, g) {
+          b2.prop = 0;
+          // the string arm before the badge and the bow, so that its black outline cuts neither
+          arm(b2, g.tcx + 1, g.shY, g.x + hand[0], g.shY + hand[1], WHITE, false, [g.x + elbow[0], g.shY + elbow[1]]);
+          badge(b2, g);
           const gx = g.fh[0], gy2 = g.fh[1];
-          const nk = bow(b2, gx, gy2, ax, ay, drawn ? 6 : 0, drawn ? [g.nh[0], g.nh[1]] : null);
-          if (drawn) arrow(b2, nk[0], nk[1], ax, ay, 11);
-          else if (loosed) arrow(b2, gx + ax * 5, gy2 + ay * 5, ax, ay, 7);
+          // the string is one white line from tip to tip; that the bow is drawn is told by the hand and the arrow
+          bow(b2, gx, gy2, ax, ay, 0, null);
+          if (drawn) arrow(b2, g.x + hand[0], g.shY + hand[1], ax, ay, 9);
+          else if (loosed) arrow(b2, gx + ax * 3, gy2 + ay * 3, ax, ay, 6);
+          // and his head and kettle hat once more over all of it: the hat is what marks the garrison, and
+          // stays whole; the hand that draws the string comes to his cheek
+          face(b2, g);
+          hat(b2, g, 'kettle');
         },
       });
     } else {
-      Object.assign(o, { fh: [9, -3], fe: [5, 1], nh: [3, 6], ne: [-2, 4], mid(b2, g) { bow(b2, g.fh[0], g.fh[1], 1, 0, 0); } });
+      Object.assign(o, { mid(b2, g) { bow(b2, g.fh[0], g.fh[1], 1, 0, 0); }, front: badge });
+      if (!walk) Object.assign(o, { nh: [3, 6], ne: [-2, 4] });
     }
     man(b, x, 0, o);
   }
-  // the parapet in front of them: solid to the waist, and where they have stopped, three merlons
+  if (walk) return;
+  // the parapet in front of them: solid to the waist, and three merlons
   b.prop = 0;
   b.rect(-23, -9, 46, 9, WHITE, 1);
-  if (!walk) for (const [x, w] of [[-23, 6], [-3, 7], [17, 6]]) b.rect(x, -14, w, 5, WHITE, 1);
+  for (const [x, w] of [[-23, 6], [-3, 7], [17, 6]]) b.rect(x, -14, w, 5, WHITE, 1);
   b.bevel(true, false);
   b.commit({ rim: true, edge: true });
   b.rect(-22, -5, 44, 1, INK);
@@ -1385,7 +1499,7 @@ function drawWallArchers(b, pose, f) {
   for (const x of [-18, -7, 7, 18]) b.rect(x, -4, 1, 3, INK);
   b.commit();
   // the castle's shield hung on it
-  shield(b, 0, walk ? -10 : -13);
+  shield(b, 0, -13);
 }
 
 // ---- shields: two shield-bearers with tall shields, white with the castle's
@@ -1560,7 +1674,7 @@ function drawKing(b, pose, f, state) {
   const idle = !walk && f & 1 ? 1 : 0;
   const sway = hurt ? f & 1 : 0;
   const o = {
-    ph: walk && !hurt ? f : null, L: 8, T: 8, hr: 3, body: CLOTH, belt: 0, hem: 4, stride: 1.5, hat: 'none',
+    ph: walk && !hurt ? f : null, L: 8, T: 8, hr: 3, body: CLOTH, belt: 0, hem: 4, step: 3, hat: 'none',
   };
   if (!hurt) {
     // his arms are under the robe: only the fist on the sceptre shows, at the robe's edge
@@ -1618,27 +1732,56 @@ function drawKing(b, pose, f, state) {
 
 /**
  * THE TABLE OF FIGURES. One entry per id; see "HOW TO ADD A FIGURE" at the
- * top. poses: [frames, fps] or { n, fps, clamp }.
+ * top. poses: [frames, fps] or { n, fps, clamp }; the walk: [frames, fps, step].
+ *
+ * STRIDE. step is the pixels of road in one walk frame, and the published
+ * poses.walk.stride = step x fps is the speed (stage pixels per second of
+ * walkT) at which the figure's feet, hooves or wheels stand still on the
+ * ground: walkT = pixels covered / stride.
+ *   on foot (man(), STEP)   4 px a frame at 8 fps: 32. The swarm hurries at 9 fps: 36.
+ *   the king                3 px a frame at 6 fps: 18 (short steps under the robe)
+ *   scouts (the run)        7 px a frame at 10 fps: 70
+ *   the four riders         9 px a frame at 10 fps: 90
+ *   ram, catapult           3.5 px a frame, an eighth of a turn of a wheel 9 across, 8 frames to the turn;
+ *                           the ram at 8 fps: 28, the catapult at 6: 21
+ *   portcullis              goes nowhere; 30 is only a number to divide by
+ *
+ * THE SHOOTERS. Frame 0 of 'act', which is what t = 0 shows, IS THE RELEASE
+ * for archers, def_archers and catapult alike: the arrow just off the string,
+ * the arm just snapped up and the cup empty. A board that lets a shot fly at
+ * act = 0 is in step with all three. (archers and def_archers: 0 loose,
+ * 1 string empty, 2 reaching for the next, 3 drawn and held; of the two men
+ * on the wall it is the one in front, the other is half a loop behind.
+ * catapult: 0 snapped up, 1 to 3 up, 4 coming down empty, 5 cocked and empty,
+ * 6 and 7 loaded.) The ram's 'act' starts on the blow in the same way.
+ *
+ * RIDERS AT WORK. knights, patrol and sortie fight at the gallop: in 'act'
+ * the horse's legs are a frame of the ride, taken from walkT when drawFigure
+ * is given one (from t otherwise), and only the lance, spear or sword runs
+ * on t. So a rider switched from 'ride' to 'act' keeps his stride.
  *
  * Where things are, for whoever moves them (figure facing right; mirror x for
  * dir = -1). A person on foot has his feet on sx. The crowds are three people
  * at -11, 0 and +10, the two at the sides 3 and 4 px further back (up).
  *   ram          wheels at -11 and +7, the shed from -19 to +15 (+21 at the far end of its roof), the man
  *                inside it at -2. The log runs from -23 to the point of its head at +24. 'act' swings it
- *                ten pixels: frame 0 the blow (head at +29), 1 the recoil, 2 drawn right back (tail at
- *                -28, head at +19), 3 coming on. Put sx 30 px short of what it rams.
+ *                ten pixels: frame 0 the blow (head at +29, sparks beside the point, the man thrown
+ *                forward), 1 the recoil, 2 drawn right back (tail at -28, head at +19), 3 coming on.
+ *                Put sx 30 px short of what it rams.
  *   catapult     wheels at -10 and +10; the cup is at about (+9, -51) when the arm is up
  *   knights      the horse stands on sx; the lance point is at about (+28, -30), levelled in 'act' at (+32, -24)
- *   ladder_crew  carried: men at -12 and +11, the ladder from x = -25 to +25, 25 to 41 px up
- *                'act': the ladder's foot on sx, its head about 12 px ahead and 41 px up (a wall is
- *                34), the second man at -15 holding it
- *   archers      'act' looses at about 55 degrees upwards from (+7, -24)
+ *   ladder_crew  the ladder is 45 long in every pose. Carried: men at -12 and +11, the ladder from
+ *                x = -22 to +22, 25 to 41 px up. 'act': it leans at about 28 degrees, its foot 7 to 13
+ *                px BEHIND sx, its head 14 px ahead and 41 px up (a wall is 34), the second man at -18
+ *                holding it. The head is where it was before the foot moved back, so sx needs no change.
+ *   archers      'act' looses at about 55 degrees upwards from (+7, -24), in frame 0
  *   scouts       running, the glass reaches +22 at eye height (22 up); the cloak's tip is at -13
  *   archers      on the road the bow is at +9 to +16, upright, 20 high
  *   gatekeeper   'act': he stands upright on sx and holds the halberd across himself, butt at (-10, -9),
  *                head ahead of him at about (+17 to +22, -18), 36 wide in all
  *   impostor     the blade trails from his hand at (-7, -8) to about (-21, -3) behind him
- *   villager     the basket is on his arm at +3 to +11, 5 to 12 px up
+ *   villager     the basket is on his arm at +3 to +11, 5 to 12 px up; 'act': he waves, the free hand
+ *                4 px above his hat (33 up), swinging between +6 and +11
  *
  * The garrison (its three riders pass under a gate arch of 42 in 'walk' and 'stand'; only 'act' is taller):
  *   patrol       the horse stands on sx; on the way the spear slopes forward to a point at about (+24, -38),
@@ -1647,17 +1790,27 @@ function drawKing(b, pose, f, state) {
  *                (+14, -40); 'act': it goes back to (-8, -48) and cuts forward to about (+26, -36)
  *   lone_scout   the horse stands on sx; 'act' is at a standstill, the lantern at about (+7, -43), its
  *                rays to 51 up
- *   barricade    'walk' is the one man who carries the stakes; 'stand' and 'act' are the barricade, planted:
- *                the bar from -18 to +19, the points up and ahead to about (+23, -22), the pennon at -17
+ *   barricade    'walk' is the one man who carries the stakes. 'stand' and 'act' are the barricade, planted,
+ *                and the same man still on sx BEHIND it, in the gap in the middle of the row: the bar
+ *                from -29 to +20, two stakes on either side of him, their points 22 up at -17, -9, +14
+ *                and +22, the pennon's pole at -28 (the pennon out to -35). The row is drawn over him
+ *                and is the same pixels in both poses; there is no shield but the badge on his chest.
+ *                'stand': his hands on the bar; 'act': the maul up to 36 px high over his head (0),
+ *                then down on the point at +14, sparks about it (1). The box reaches 36 behind sx
+ *                and 23 ahead (it was 29 and 24)
  *   brace        two men at -14 and +3, each with a prop whose head is 18 px ahead of him and 33 up:
  *                put sx about 22 px behind the gate's inner face
  *   portcullis   sx is the middle of the arch, sy the threshold. The grille is 21 wide (-10..+10) and the
  *                arch 42 high with a round head (it springs 34 up). 'act' at t = 0 hangs (11 rows show
  *                under the arch's head), at t = 1 is shut; 'walk' and 'stand' hang. Draw it over the
  *                dark of the gateway; what is above the arch is not drawn.
- *   def_archers  sy is the wall's top row and sx the middle of a 46 px stretch of parapet that comes with
- *                the sprite (9 px of breastwork, merlons to 14); the men are at -11 and +10 and are seen
- *                from the waist up. 'act' shoots down and ahead at about 35 degrees from (+18, -20).
+ *   def_archers  'walk': two whole men on foot at -11 and +10, their feet on sy, NO masonry: on the way sy
+ *                is the ground they walk on. 'stand' and 'act': sy is the wall's top row and sx the
+ *                middle of a 46 px stretch of parapet that comes with the sprite (9 px of breastwork,
+ *                merlons to 14, the same pixels in both poses); the men are in the same places, their
+ *                feet on sy behind it, seen from the waist up. Bring them to the wall-walk with their
+ *                feet at the wall's top row and nothing jumps but the parapet appearing. 'act' shoots
+ *                down and ahead at about 35 degrees from (+20, -17).
  *   shields      two men at -9 and +8; 'act': the shields are a roof 30 to 40 px up
  *   mason        'act': he is at -8 and the stones he sets are from +3 to +21, two courses
  *   king         stands on sx: the robe is 25 wide at its hem (-12..+12), the sceptre stands at +12.
@@ -1666,35 +1819,42 @@ function drawKing(b, pose, f, state) {
  *                -25 (feet) to +10 (hand), 11 high, the crown on the ground at +16 to +24.
  */
 const DEFS = {
-  scouts: { bodies: 1, poses: { walk: [4, 10], stand: [2, 1.5], act: [4, 2.5] }, draw: drawScout },
-  swarm: { bodies: 3, poses: { walk: [4, 7], stand: [2, 5], act: [4, 7] }, draw: (b, p, f) => drawCrowd(b, p, f, 'swarm') },
-  ram: { bodies: 1, poses: { walk: [4, 5], stand: [1, 1], act: [4, 5] }, draw: drawRam },
-  knights: { bodies: 1, poses: { walk: [4, 9], stand: [2, 1.2], act: [4, 10] }, draw: drawKnight },
-  ladder_crew: { bodies: 2, poses: { walk: [4, 6], stand: [1, 1], act: [2, 2.5] }, draw: drawLadder },
-  archers: { bodies: 1, poses: { walk: [4, 6], stand: [1, 1], act: [4, 3] }, draw: drawArcher },
-  impostor: { bodies: 1, poses: { walk: [4, 6], stand: [1, 1], act: [4, 3] }, draw: (b, p, f) => drawGuard(b, p, f, true) },
-  // act, 8 frames at 4 a second: 0 the arm has just snapped up (cup empty), 1 to 3 up, 4 coming down, 5 to 7 cocked and loaded
-  catapult: { bodies: 1, poses: { walk: [4, 5], stand: [1, 1], act: [8, 4] }, draw: drawCatapult },
-  villager: { bodies: 1, poses: { walk: [4, 6], stand: [1, 1], act: [2, 3] }, draw: drawVillager },
-  festival: { bodies: 3, poses: { walk: [4, 6], stand: [2, 2], act: [4, 6] }, draw: (b, p, f) => drawCrowd(b, p, f, 'festival') },
-  gatekeeper: { bodies: 1, poses: { walk: [4, 6], stand: [2, 0.8], act: [2, 2] }, draw: (b, p, f) => drawGuard(b, p, f, false) },
+  scouts: { bodies: 1, poses: { walk: [4, 10, 7], stand: [2, 1.5], act: [4, 2.5] }, draw: drawScout },
+  swarm: { bodies: 3, poses: { walk: [4, 9, STEP], stand: [2, 5], act: [4, 7] }, draw: (b, p, f) => drawCrowd(b, p, f, 'swarm') },
+  // walk, both engines: eight frames to one turn of the wheels. act: 0 the blow, see RAM_SWING
+  ram: { bodies: 1, poses: { walk: [8, 8, 3.5], stand: [1, 1], act: [4, 5] }, draw: drawRam },
+  knights: { bodies: 1, gait: true, poses: { walk: [4, 10, 9], stand: [2, 1.2], act: [4, 10] }, draw: drawKnight },
+  ladder_crew: { bodies: 2, poses: { walk: [4, 8, STEP], stand: [1, 1], act: [2, 2.5] }, draw: drawLadder },
+  // act: 0 THE RELEASE (the arrow just off the string), 1 the string empty, 2 reaching for the next, 3 drawn and held
+  archers: { bodies: 1, poses: { walk: [4, 8, STEP], stand: [1, 1], act: [4, 3] }, draw: drawArcher },
+  impostor: { bodies: 1, poses: { walk: [4, 8, STEP], stand: [1, 1], act: [4, 3] }, draw: (b, p, f) => drawGuard(b, p, f, true) },
+  // act, 8 frames at 4 a second: 0 THE RELEASE (the arm has just snapped up, the cup empty), 1 to 3 up, 4 coming
+  // down empty, 5 cocked and empty, 6 and 7 cocked and loaded
+  catapult: { bodies: 1, poses: { walk: [8, 6, 3.5], stand: [1, 1], act: [8, 4] }, draw: drawCatapult },
+  villager: { bodies: 1, poses: { walk: [4, 8, STEP], stand: [1, 1], act: [2, 3] }, draw: drawVillager },
+  festival: { bodies: 3, poses: { walk: [4, 8, STEP], stand: [2, 2], act: [4, 6] }, draw: (b, p, f) => drawCrowd(b, p, f, 'festival') },
+  gatekeeper: { bodies: 1, poses: { walk: [4, 8, STEP], stand: [2, 0.8], act: [2, 2] }, draw: (b, p, f) => drawGuard(b, p, f, false) },
   // the garrison
-  patrol: { bodies: 1, poses: { walk: [4, 9], stand: [2, 1.2], act: [4, 10] }, draw: drawPatrol },
-  // walk is the man who carries the stakes out; stand and act are the barricade, planted
-  barricade: { bodies: 1, poses: { walk: [4, 6], stand: [2, 2], act: [2, 2] }, draw: drawBarricade },
-  brace: { bodies: 2, poses: { walk: [4, 6], stand: [1, 1], act: [2, 3] }, draw: drawBrace },
+  patrol: { bodies: 1, gait: true, poses: { walk: [4, 10, 9], stand: [2, 1.2], act: [4, 10] }, draw: drawPatrol },
+  // walk is the man carrying the stakes out; stand and act are the same man at the barricade he has planted
+  // (act: 0 the mallet up, 1 the blow)
+  barricade: { bodies: 1, poses: { walk: [4, 8, STEP], stand: [2, 2], act: [2, 3] }, draw: drawBarricade },
+  brace: { bodies: 2, poses: { walk: [4, 8, STEP], stand: [1, 1], act: [2, 3] }, draw: drawBrace },
   // walk and stand: hanging. act is not a loop: t 0..1 runs hanging, four frames of the drop, shut.
   // onebox: every pose is baked into the box of the shut grille, so (sx, sy) is always the threshold.
-  portcullis: { bodies: 1, onebox: true, poses: { walk: [1, 1], stand: [1, 1], act: { n: PORT_UP.length, fps: 8, clamp: true } }, draw: drawPortcullis },
-  def_archers: { bodies: 2, poses: { walk: [4, 6], stand: [1, 1], act: [4, 3] }, draw: drawWallArchers },
-  shields: { bodies: 2, poses: { walk: [4, 6], stand: [1, 1], act: [4, 4] }, draw: drawShields },
-  mason: { bodies: 1, poses: { walk: [4, 6], stand: [1, 1], act: [4, 6] }, draw: drawMason },
-  sortie: { bodies: 1, poses: { walk: [4, 9], stand: [2, 1.2], act: [4, 10] }, draw: drawSortie },
-  lone_scout: { bodies: 1, poses: { walk: [4, 9], stand: [2, 1.2], act: [2, 3] }, draw: drawLoneScout },
-  king: { bodies: 1, poses: { walk: [4, 5], stand: [2, 0.8], act: [2, 2] }, draw: (b, p, f) => drawKing(b, p, f, 0) },
+  // It goes nowhere: its walk is one frame and its stride a number only so that nobody divides by nothing.
+  portcullis: { bodies: 1, onebox: true, poses: { walk: [1, 1, 30], stand: [1, 1], act: { n: PORT_UP.length, fps: 8, clamp: true } }, draw: drawPortcullis },
+  // act: 0 THE RELEASE of the man in front (at +10); the man behind him is half a loop later
+  def_archers: { bodies: 2, poses: { walk: [4, 8, STEP], stand: [1, 1], act: [4, 3] }, draw: drawWallArchers },
+  shields: { bodies: 2, poses: { walk: [4, 8, STEP], stand: [1, 1], act: [4, 4] }, draw: drawShields },
+  mason: { bodies: 1, poses: { walk: [4, 8, STEP], stand: [1, 1], act: [4, 6] }, draw: drawMason },
+  sortie: { bodies: 1, gait: true, poses: { walk: [4, 10, 9], stand: [2, 1.2], act: [4, 10] }, draw: drawSortie },
+  lone_scout: { bodies: 1, poses: { walk: [4, 10, 9], stand: [2, 1.2], act: [2, 3] }, draw: drawLoneScout },
+  // his feet are under the robe: short steps, three pixels to a frame
+  king: { bodies: 1, poses: { walk: [4, 6, 3], stand: [2, 0.8], act: [2, 2] }, draw: (b, p, f) => drawKing(b, p, f, 0) },
   // hidden: not in FIGURE_IDS, drawn by the castle as the king's hit points fall
-  king_hurt: { bodies: 1, poses: { walk: [2, 1], stand: [2, 1], act: [2, 1] }, draw: (b, p, f) => drawKing(b, p, f, 1) },
-  king_down: { bodies: 1, poses: { walk: [2, 0.8], stand: [2, 0.8], act: [2, 0.8] }, draw: (b, p, f) => drawKing(b, p, f, 2) },
+  king_hurt: { bodies: 1, poses: { walk: [2, 1, 0], stand: [2, 1], act: [2, 1] }, draw: (b, p, f) => drawKing(b, p, f, 1) },
+  king_down: { bodies: 1, poses: { walk: [2, 0.8, 0], stand: [2, 0.8], act: [2, 0.8] }, draw: (b, p, f) => drawKing(b, p, f, 2) },
 };
 
 // ---- the marker: what an id without an entry looks like until it has one
@@ -1707,7 +1867,7 @@ function drawMarker(b) {
   b.bar(-4, -25, 3, -2, WHITE, 2, 1);
   b.commit();
 }
-const MARKER = { bodies: 1, poses: { walk: [1, 1], stand: [1, 1], act: [1, 1] }, draw: drawMarker, marker: true };
+const MARKER = { bodies: 1, poses: { walk: [1, 1, 30], stand: [1, 1], act: [1, 1] }, draw: drawMarker, marker: true };
 
 // ---------------------------------------------------------------- the frames
 
@@ -1720,10 +1880,14 @@ function poseOf(D, pose) {
 }
 const poseN = (q) => (Array.isArray(q) ? q[0] : q.n);
 const poseFps = (q) => (Array.isArray(q) ? q[1] : q.fps);
+/** Which frame of a looping pose shows at `time` seconds. */
+const frameAt = (q, time) => { const n = poseN(q); return ((Math.floor(time * poseFps(q) + 1e-6) % n) + n) % n; };
+/** How many strides of the horse a pose is baked for: a rider's 'act' is drawn on every frame of his ride. */
+const gaitsOf = (D, pose) => (D.gait && pose === 'act' ? poseN(D.poses.walk) : 1);
 
-function build(D, pose, frame, flip) {
+function build(D, pose, frame, flip, gait = 0) {
   const b = new Buf(flip);
-  D.draw(b, pose, frame);
+  D.draw(b, pose, frame, gait);
   b.finish();
   return b;
 }
@@ -1736,8 +1900,8 @@ function measure(D) {
   let X0 = Infinity, X1 = -Infinity, Y0 = Infinity, Y1 = -Infinity, tall = 0;
   for (const pose of Object.keys(D.poses)) {
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-    for (let f = 0; f < poseN(D.poses[pose]); f++) {
-      const b = build(D, pose, f, false), q = b.box;
+    for (let f = 0; f < poseN(D.poses[pose]); f++) for (let g = 0; g < gaitsOf(D, pose); g++) {
+      const b = build(D, pose, f, false, g), q = b.box;
       x0 = Math.min(x0, q.x0 - OX); x1 = Math.max(x1, q.x1 - OX);
       y0 = Math.min(y0, q.y0 - OY); y1 = Math.max(y1, q.y1 - OY);
       if (pose !== 'act') tall = Math.max(tall, b.body);
@@ -1759,7 +1923,10 @@ for (const id of [...FIGURE_IDS, ...HIDDEN_IDS]) {
   const poses = {};
   for (const [pose, q] of Object.entries(D.poses)) {
     const bx = M.boxes[pose];
-    poses[pose] = Object.freeze({ frames: poseN(q), fps: poseFps(q), clamp: !!q.clamp, w: bx.x1 - bx.x0 + 1, h: bx.y1 - bx.y0 + 1 });
+    const P = { frames: poseN(q), fps: poseFps(q), clamp: !!q.clamp, w: bx.x1 - bx.x0 + 1, h: bx.y1 - bx.y0 + 1 };
+    // the walk's own speed: stage pixels per second of walkT at which feet, hooves and wheels stick to the ground
+    if (pose === 'walk') P.stride = q[2] * poseFps(q);
+    poses[pose] = Object.freeze(P);
   }
   figures[id] = Object.freeze({
     // the box that holds every pose and frame, halo and props included
@@ -1782,17 +1949,20 @@ for (const id of [...FIGURE_IDS, ...HIDDEN_IDS]) {
  * the box one drawn figure can occupy in any pose and frame, halo and props
  * included; drawFigure puts its column `ax` on sx and its row `ay` on sy.
  * Extras: tall (body height without props and halo), poses ({ frames, fps,
- * clamp, w, h } per pose), placeholder (true while the id is only a marker).
+ * clamp, w, h } per pose, and for 'walk' also stride: the stage pixels per
+ * second of walkT at which its feet, hooves or wheels stick to the ground),
+ * placeholder (true while the id is only a marker).
  * bodies counts people; the barricade and the portcullis are things and count
  * as 1. The king's hidden states king_hurt and king_down are not listed here.
  */
 export const FIGURES = Object.freeze(figures);
 
 const baked = new Map();
+const spriteKey = (id, pose, frame, gait, flip, hot) => id + '|' + pose + frame + '.' + gait + (flip ? 'l' : 'r') + (hot ? 'p' : '');
 
-function bake(id, pose, frame, flip, hot) {
+function bake(id, pose, frame, flip, hot, gait = 0) {
   const { D, boxes } = SPEC[id];
-  const b = build(D, pose, frame, flip);
+  const b = build(D, pose, frame, flip, gait);
   const q = boxes[pose], w = q.x1 - q.x0 + 1, h = q.y1 - q.y0 + 1;
   // facing left the figure-space box is mirrored about x = 0
   const left = flip ? -q.x1 : q.x0;
@@ -1829,10 +1999,14 @@ function bake(id, pose, frame, flip, hot) {
  * either way.
  *
  * pose: 'walk' (legs or wheels move with walkT, seconds of walk cycle, which
- * falls back to t), 'stand' (still, a little idle life from t), 'act' (doing
- * its job, animated by t; a looping act starts at t = 0 with the frame it is
- * known by), 'carry' and 'ride' (the same as 'walk' unless the figure has
- * something better).
+ * falls back to t; move the figure FIGURES[id].poses.walk.stride pixels per
+ * second of walkT and nothing slides), 'stand' (still, a little idle life
+ * from t), 'act' (doing its job, animated by t; a looping act starts at t = 0
+ * with the frame it is known by, for the shooters the release), 'carry' and
+ * 'ride' (the same as 'walk' unless the figure has something better). The
+ * riders that fight at the gallop (knights, patrol, sortie) take the horse's
+ * legs in 'act' from walkT when it is given, so the stride carries on from
+ * the ride, and only the weapon's stroke from t.
  *
  * flagged turns the body pink and keeps the prop's colour; defenders and the
  * king ignore it. An id that is not drawn yet gets a plain marker box; an id
@@ -1844,34 +2018,34 @@ export function drawFigure(ctx, sx, sy, id, { t = 0, walkT, flagged = false, dir
   const D = S.D, ps = poseOf(D, pose), q = D.poses[ps], n = poseN(q);
   let frame = 0;
   if (n > 1) {
-    if (q.clamp) {
-      frame = Math.round((t < 0 ? 0 : t > 1 ? 1 : t) * (n - 1));
-    } else {
-      const time = ps === 'walk' && walkT != null ? walkT : t;
-      frame = ((Math.floor(time * poseFps(q) + 1e-6) % n) + n) % n;
-    }
+    if (q.clamp) frame = Math.round((t < 0 ? 0 : t > 1 ? 1 : t) * (n - 1));
+    else frame = frameAt(q, ps === 'walk' && walkT != null ? walkT : t);
   }
+  // a rider at work: the stroke is on t, the horse under him keeps the stride of his ride
+  const gait = gaitsOf(D, ps) > 1 ? frameAt(D.poses.walk, walkT != null ? walkT : t) : 0;
   const flip = dir < 0, hot = !!flagged && ROLE[id] !== undefined;
-  const key = id + '|' + ps + frame + (flip ? 'l' : 'r') + (hot ? 'p' : '');
+  const key = spriteKey(id, ps, frame, gait, flip, hot);
   let s = baked.get(key);
-  if (!s) baked.set(key, (s = bake(id, ps, frame, flip, hot)));
+  if (!s) baked.set(key, (s = bake(id, ps, frame, flip, hot, gait)));
   ctx.drawImage(s.canvas, Math.round(sx) + s.dx, Math.round(sy) + s.dy);
 }
 
 /**
- * Optional: bake every pose and frame of these ids now, both ways round and
- * called out, so that no figure is rasterised in the middle of the show (a
- * sprite costs a fraction of a millisecond the first time it is drawn).
- * Returns how many sprites are baked.
+ * Bake every pose and frame of these ids now, both ways round and called
+ * out, so that no figure is rasterised in the middle of the show: a sprite
+ * costs a fraction of a millisecond the first time it is drawn, which shows
+ * as a hitch when a new pose or facing first appears. CALL IT ONCE AT LOAD:
+ * all 21 ids are about 700 sprites and 80 ms. Returns how many sprites are
+ * baked.
  */
 export function warmFigures(ids = FIGURE_IDS) {
   for (const id of ids) {
     const S = SPEC[id];
     if (!S) throw new Error(`unknown figure "${id}"`);
     for (const [pose, q] of Object.entries(S.D.poses)) {
-      for (let frame = 0; frame < poseN(q); frame++) for (const flip of [false, true]) for (const hot of ROLE[id] ? [false, true] : [false]) {
-        const key = id + '|' + pose + frame + (flip ? 'l' : 'r') + (hot ? 'p' : '');
-        if (!baked.has(key)) baked.set(key, bake(id, pose, frame, flip, hot));
+      for (let frame = 0; frame < poseN(q); frame++) for (let gait = 0; gait < gaitsOf(S.D, pose); gait++) for (const flip of [false, true]) for (const hot of ROLE[id] ? [false, true] : [false]) {
+        const key = spriteKey(id, pose, frame, gait, flip, hot);
+        if (!baked.has(key)) baked.set(key, bake(id, pose, frame, flip, hot, gait));
       }
     }
   }
@@ -1962,13 +2136,14 @@ function presentBytes(d, width, height) {
 }
 
 /**
- * Dither the whole stage in place: see the note above. About 1.8 ms for
- * 960 x 540 in headless Chrome on the machine this was written on, on a
- * canvas made with willReadFrequently (siege/lab/figures.html?bench=1
- * measures it); 0.5 ms of that is the canvas handing its pixels over and
- * taking them back. Without willReadFrequently the read-back alone costs
- * several milliseconds, so make the stage the way createStage() in draw.js
- * does.
+ * Dither the whole stage in place: see the note above. About 2 ms for
+ * 960 x 540 in headless Chrome on the machine this was written on (median
+ * 1.9 to 2.1 ms over repeated runs of siege/lab/figures.html?bench=1, worst
+ * single frames near 4 ms), on a canvas made with willReadFrequently; 0.5 ms
+ * of that is the canvas handing its pixels over and taking them back.
+ * Without willReadFrequently the read-back alone costs several milliseconds,
+ * so make the stage the way createStage() in draw.js does. Two hundred
+ * figures on top cost about 0.3 ms once their sprites are baked.
  */
 export function present(ctx, width, height) {
   if (!LUT) setupPresent();
