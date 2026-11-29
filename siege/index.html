@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Siege</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=VT323&family=Fragment+Mono&family=Inter+Tight:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="board.css">
+<style>
+  /* The page's own layout. Every panel's look is board.css; this only says
+     where the panels lie: the stage fills the window at a whole multiple, the
+     bar and the caption lie over its top edge, the scoreboard over its lower
+     part, the report beside it, the closing card over all of it but the bar.
+     main.js sets --k (the multiple) and --top-h (how tall the bar and caption
+     came out). */
+  html, body { height: 100%; overflow: hidden; }
+  body { --top-h: 0px; }
+
+  #room { position: fixed; inset: 0; background: var(--ink); }
+  #stagebox { position: absolute; left: 0; top: 0; outline: 0; --k: 1; }
+  #stagebox canvas { cursor: pointer; }
+
+  /* The plates are laid out on the doubled stage (1920 x 1080) and scaled with it. */
+  #plates { inset: auto; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; }
+  #plates .np { width: 264px; }
+
+  /* Words on the stage, in the stage's own face, as big as the stage is. */
+  .stage-line {
+    position: absolute; left: 50%; margin: 0; transform: translateX(-50%);
+    padding: calc(var(--k) * 3px) calc(var(--k) * 8px) calc(var(--k) * 2px);
+    background: var(--ink); color: var(--paper); box-shadow: inset 0 0 0 calc(var(--k) * 1px) var(--paper);
+    font-family: var(--font-pixel); line-height: 1; white-space: nowrap; pointer-events: none;
+  }
+  .stage-line[hidden] { display: none; }
+  #hint { top: 43%; transform: translate(-50%, -50%); font-size: calc(var(--k) * 24px); }
+  #dialnote { bottom: calc(var(--k) * 8px); font-size: calc(var(--k) * 15px); }
+
+  /* The bar and the caption under it, over the stage's top edge. */
+  #top { position: fixed; left: 0; right: 0; top: 0; z-index: 10; }
+  #top .ctl-bar { border-bottom: 0; }
+  .ctl-panels { gap: 0; }
+  .ctl-panels .ctl-button + .ctl-button { margin-left: -1px; }
+  #caption {
+    display: flex; align-items: baseline; gap: 10px; margin: 0; padding: 0 16px 5px; background: var(--ink); border-bottom: 1px solid var(--rule);
+    font-family: var(--font-mono); font-size: 13px; line-height: 20px; color: var(--mute); white-space: nowrap; overflow: hidden;
+  }
+  #caption > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* The bar's readout (controls.js) is moved here, so the bar keeps to one line. */
+  #caption .ctl-readout { flex: none; margin-left: auto; font-size: 15px; line-height: 20px; color: var(--paper); }
+  #caption b { flex: none; font-family: var(--font-head); font-size: 15px; font-weight: 700; color: var(--paper); letter-spacing: 0.01em; }
+  #caption .note { color: var(--paper); }
+
+  /* The scoreboard: over the lower part of the stage. */
+  #score {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 15; max-height: min(calc(100vh - var(--top-h) - 40px), 62vh); overflow-y: auto;
+    background: var(--ink); border-top: 2px solid var(--paper); padding: 6px 0 10px;
+  }
+  #score[hidden] { display: none; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 16px 4px; }
+  .panel-title { margin: 0; font-family: var(--font-mono); font-size: 13px; font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mute); }
+  .panel-close {
+    appearance: none; height: 32px; padding: 0 10px; border: 1px solid var(--paper); border-radius: 0; background: var(--ink); color: var(--paper);
+    font-family: var(--font-mono); font-size: 13px; cursor: pointer;
+  }
+  .panel-close:hover { background: var(--rule); }
+
+  /* The report: under the bar, on the side away from the castle it is about. */
+  .board-drawer { top: var(--top-h); }
+  .board-drawer[data-side="left"] { right: auto; left: 0; border-left: 0; border-right: 2px solid var(--paper); transform: translateX(-100%); }
+  .board-drawer[data-side="left"][data-open="1"] { transform: none; }
+  body.still *, body.still *::before, body.still *::after { transition: none !important; }
+  /* A tab per castle: the same visitor at all four. */
+  .drawer-tabs { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0; margin-bottom: 2px; }
+  .drawer-tab {
+    appearance: none; height: 32px; padding: 0 8px; margin-right: -1px; border: 1px solid var(--paper); border-radius: 0; background: var(--ink); color: var(--paper);
+    font-family: var(--font-head); font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer;
+  }
+  .drawer-tab:hover { background: var(--rule); }
+  .drawer-tab[aria-selected="true"] { background: var(--paper); color: var(--ink); }
+  .drawer-tab:focus-visible { position: relative; z-index: 1; }
+  .drawer-tab[data-out="1"] { text-decoration: line-through; text-decoration-thickness: 2px; }
+
+  /* The closing card: over everything but the bar. */
+  #closing { position: fixed; left: 0; right: 0; bottom: 0; top: var(--top-h); z-index: 25; overflow-y: auto; background: var(--ink); border-top: 2px solid var(--paper); padding-top: 8px; }
+  #closing[hidden] { display: none; }
+
+  #err { position: fixed; left: 16px; right: 16px; bottom: 16px; z-index: 40; background: var(--ink); white-space: pre-wrap; }
+  #err:empty { display: none; }
+  body.failed #err { top: 30vh; bottom: auto; left: 50%; right: auto; width: min(900px, calc(100vw - 32px)); transform: translateX(-50%); padding: 16px 20px; font-size: 16px; line-height: 1.5; }
+  #bench { position: fixed; left: 16px; bottom: 60px; z-index: 40; margin: 0; padding: 8px 12px; background: var(--ink); border: 2px solid var(--paper); font-family: var(--font-mono); font-size: 14px; white-space: pre-wrap; }
+  #bench:empty { display: none; }
+</style>
+</head>
+<body>
+<!--
+  The Siege: four castles, each with a different lookout, face the same
+  visitors. Played from a recorded round. The page's code is src/main.js; the
+  board is src/stage.js. Served from the repo root:
+
+    /siege/index.html                  the fixture round, paused at the start
+    /siege/index.html?round=<name>     a folder under recordings/
+
+  Keys: space plays and pauses, left and right jump between attacks, R starts
+  again, 1 2 3 4 set the speed, S the scoreboard, C the closing card, Escape
+  closes whatever is open. A click on a figure opens the report on its visitor.
+
+  Switches for checking the page (main.js lists them all): t, play, speed,
+  dial, score, closing, click, tab, bench.
+-->
+<div id="room">
+  <div id="stagebox" class="board-stage">
+    <canvas id="stage" class="stage" aria-label="the board: four castles and their roads"></canvas>
+    <div id="plates" class="board-plates"></div>
+    <p id="hint" class="stage-line" hidden>space to start</p>
+    <p id="dialnote" class="stage-line" hidden></p>
+  </div>
+</div>
+<header id="top">
+  <div id="bar"></div>
+  <p id="caption"><b>The Siege</b><span id="round"></span><span id="notes"></span></p>
+</header>
+<section id="score" hidden aria-label="scoreboard">
+  <div class="panel-head"><h2 class="panel-title">scoreboard</h2><button type="button" class="panel-close" id="score-close">close</button></div>
+  <div class="board-score" id="score-table"></div>
+</section>
+<aside id="drawer" class="board-drawer" aria-label="report on one visitor"></aside>
+<section id="closing" hidden aria-label="closing card">
+  <div class="panel-head"><h2 class="panel-title">the round in numbers</h2><button type="button" class="panel-close" id="closing-close">close</button></div>
+  <div class="board-closing" id="closing-card"></div>
+</section>
+<p id="err" class="board-note" data-kind="error"></p>
+<p id="bench"></p>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

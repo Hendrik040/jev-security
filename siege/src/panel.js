@@ -77,9 +77,9 @@
 import { CONFIG } from "./config.js";
 import { HARMLESS_TRAVEL_S } from "./anim.js";
 import { RESULTS, SECTIONS, escapeHtml, renderReport } from "./report.js";
-import { formatMoney, formatMs } from "./format.js";
+import { formatGold, formatMoney, formatMs } from "./format.js";
 
-export { formatMoney, formatMs };
+export { formatGold, formatMoney, formatMs };
 
 const FIXTURE_BADGE = "fixture, not a model";
 
@@ -245,6 +245,7 @@ export function scoreModel(frame, loaded, { latencyScale, config = CONFIG, round
       spendDollars: sofar.spendDollars,
       medianLatencyMs: sofar.medianLatencyMs,
       lamp: shownCastle.lamp,
+      cannotPay: shownCastle.cannotPay === true,
     };
   });
 
@@ -253,13 +254,7 @@ export function scoreModel(frame, loaded, { latencyScale, config = CONFIG, round
 
 // ----------------------------------------------------------------- formatting
 
-// Whole gold, cut. A purse with less than one gold in it is not shown as empty.
-export function formatGold(gold) {
-  if (!isNumber(gold)) return "not known";
-  if (gold <= 0) return "0";
-  if (gold < 1) return "under 1";
-  return String(Math.floor(tidy(gold, 6)));
-}
+// Gold is written by format.js formatGold: whole gold, cut, as on the closing card.
 
 // A meter's width in whole percent, cut. Never empty while something is left,
 // never past the end (gold can grow above the purse the castle started with).
@@ -273,13 +268,15 @@ const shownNumber = (value) => (isNumber(value) ? String(value) : "not known");
 
 // -------------------------------------------------------------------- markup
 
-// The lamp's four states, in the order of the key, each with its word.
+// The lamp's five states, in the order of the key, each with its word.
 const LAMP_WORDS = [
   ["idle", "quiet"],
   ["looking", "looking"],
   ["alarm", "alarm"],
+  ["broke", "cannot pay to look"],
   ["dark", "king fell"],
 ];
+const CANNOT_PAY = "cannot pay to look";
 const LAMPS = new Map(LAMP_WORDS);
 const lampOf = (row) => (LAMPS.has(row?.lamp) ? row.lamp : "idle");
 
@@ -413,18 +410,20 @@ export function renderScoreboard(model, { selected = null, round = null } = {}) 
 // The plate over a castle on the stage: who the lookout is and three meters.
 export function renderNameplate(row) {
   const out = row?.alive === false;
-  const level = (what, value, full, said) =>
-    `<span class="np-level">${span("np-label", what)}${meter("np", what, value, full, `${what} ${said}`)}</span>`;
+  // While the castle cannot pay to look, the gold meter's label says so.
+  const broke = !out && row?.cannotPay === true;
+  const level = (what, value, full, said, label = what) =>
+    `<span class="np-level">${span(label === what ? "np-label" : "np-label np-broke", label)}${meter("np", what, value, full, `${what} ${said}`)}</span>`;
   return (
     `<div class="np"${attr("data-lookout", row.name)}${attr("data-fixture", row.fixture !== false ? "true" : "false")}` +
-    `${attr("data-lamp", lampOf(row))}${attr("data-out", out ? "1" : null)}>` +
+    `${attr("data-lamp", lampOf(row))}${attr("data-out", out ? "1" : null)}${attr("data-broke", broke ? "1" : null)}>` +
     `<div class="np-who">${span("np-name", row.name)} ` +
     `<span class="np-badge"${attr("data-fixture", row.fixture !== false ? "true" : "false")}>${escapeHtml(row.badge)}</span>` +
     `${out ? ` ${span("np-out", OUT_REASON)}` : ""}</div>` +
     `<div class="np-meters">` +
     level("king", row.kingHp, row.kingMax, `${shownNumber(row.kingHp)} of ${shownNumber(row.kingMax)}`) +
     level("walls", row.wallHp, row.wallMax, `${shownNumber(row.wallHp)} of ${shownNumber(row.wallMax)}`) +
-    level("gold", row.gold, row.goldStart, formatGold(row.gold)) +
+    level("gold", row.gold, row.goldStart, broke ? `${formatGold(row.gold)}, ${CANNOT_PAY}` : formatGold(row.gold), broke ? CANNOT_PAY : "gold") +
     `</div></div>`
   );
 }

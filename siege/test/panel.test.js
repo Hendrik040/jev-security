@@ -88,7 +88,7 @@ const medianOf = (numbers) => {
 const ROW_KEYS = [
   "name", "modelId", "badge", "fixture", "alive", "fell", "kingHp", "kingMax", "wallHp", "wallMax", "gold",
   "stopped", "late", "wrongKind", "missed", "falseAlarms", "festivalTurnedAway", "skipped", "looks",
-  "unpricedLooks", "spendDollars", "medianLatencyMs", "lamp",
+  "unpricedLooks", "spendDollars", "medianLatencyMs", "lamp", "cannotPay",
 ];
 
 // ------------------------------------------------------------------ scoreModel
@@ -652,7 +652,7 @@ test("the caption has a key for the lamp, one word per state, each with its lamp
     const html = renderScoreboard(modelAt(t));
     const caption = html.slice(html.indexOf("<caption"), html.indexOf("</caption>"));
     const key = [...caption.matchAll(/<span class="sb-key-item"><span class="sb-key-lamp" data-lamp="([a-z]+)"><\/span>([^<]*)<\/span>/g)].map((match) => [match[1], match[2]]);
-    assert.deepEqual(key, [["idle", "quiet"], ["looking", "looking"], ["alarm", "alarm"], ["dark", "king fell"]]);
+    assert.deepEqual(key, [["idle", "quiet"], ["looking", "looking"], ["alarm", "alarm"], ["broke", "cannot pay to look"], ["dark", "king fell"]]);
   }
 });
 
@@ -662,12 +662,12 @@ test("a lamp says in words what it shows", () => {
     const model = modelAt(t);
     const rows = bodyRowsOf(renderScoreboard(model));
     model.rows.forEach((row, index) => {
-      const words = { idle: "quiet", looking: "looking", alarm: "alarm", dark: "king fell" }[row.lamp];
+      const words = { idle: "quiet", looking: "looking", alarm: "alarm", broke: "cannot pay to look", dark: "king fell" }[row.lamp];
       assert.ok(rows[index].includes(`<span class="sb-lamp" data-lamp="${row.lamp}" role="img" aria-label="${words}"></span>`), `${row.name} at ${t}`);
       seen.add(row.lamp);
     });
   }
-  assert.deepEqual([...seen].sort(), ["alarm", "dark", "idle", "looking"]);
+  assert.deepEqual([...seen].sort(), ["alarm", "broke", "dark", "idle", "looking"]);
 });
 
 test("the caption can carry the page's note on which round is playing, escaped, and has none unasked", () => {
@@ -1119,4 +1119,24 @@ test("in the truth table a row that did not fire is grey, the unsure middle too"
   assert.ok(quiet, "a rule for the middle row that did not fire");
   assert.match(quiet.body, /(^|;|\s)color:\s*var\(--mute\)/);
   assert.match(quiet.body, /outline-color:\s*var\(--mute\)/);
+});
+
+// ------------------------------------------- fix round: a castle that cannot pay
+
+test("a castle that cannot pay to look says so on its row, its lamp and its plate", () => {
+  const broke = rowAt(70, "fixture-pricey");
+  assert.equal(broke.cannotPay, true);
+  assert.equal(broke.lamp, "broke");
+  const plate = renderNameplate(broke);
+  assert.match(plate, /^<div class="np"[^>]* data-broke="1"/);
+  assert.ok(stripTags(plate).includes("cannot pay to look"), "the gold meter's label says it");
+  // The gold meter is still there, labelled in words.
+  assert.equal(Object.keys(widthsOf(plate)).length, 3);
+  const row = bodyRowsOf(renderScoreboard(modelAt(70)))[3];
+  assert.match(row, /<span class="sb-lamp" data-lamp="broke" role="img" aria-label="cannot pay to look"><\/span>/);
+
+  const paying = rowAt(MID, "fixture-steady");
+  assert.equal(paying.cannotPay, false);
+  assert.doesNotMatch(renderNameplate(paying), /data-broke|cannot pay/);
+  assert.equal(rowAt(END, "fixture-pricey").cannotPay, false, "a castle that is out has nothing to pay for");
 });

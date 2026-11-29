@@ -460,6 +460,10 @@ canvas.stage {
 .sb-lamp[data-lamp="looking"], .sb-key-lamp[data-lamp="looking"] { background: linear-gradient(to top, var(--paper) 50%, transparent 0); }
 /* Pink: the lookout raised the alarm. The only pink on the scoreboard. */
 .sb-lamp[data-lamp="alarm"], .sb-key-lamp[data-lamp="alarm"] { background: var(--pink); box-shadow: inset 0 0 0 2px var(--pink); }
+/* Cannot pay to look: the square crossed by one white bar, as the lamp on the castle is. */
+.sb-lamp[data-lamp="broke"], .sb-key-lamp[data-lamp="broke"] {
+  background: linear-gradient(to top right, transparent calc(50% - 1.5px), var(--paper) calc(50% - 1.5px), var(--paper) calc(50% + 1.5px), transparent calc(50% + 1.5px));
+}
 .sb-lamp[data-lamp="dark"], .sb-key-lamp[data-lamp="dark"] { box-shadow: inset 0 0 0 2px var(--rule); }
 
 /* The name has a line to itself. Model id and badge follow, on one line where
@@ -603,6 +607,18 @@ canvas.stage {
   color: var(--mute);
 }
 .np-meter[data-meter] { margin-top: 3px; }
+/* The castle cannot pay to look: the gold meter's label says so, in white
+   on black ink turned round, and takes the room it needs. */
+.np[data-broke="1"] { border-color: var(--paper); border-style: dashed; }
+.np[data-broke="1"] .np-level:last-child { flex: 0 0 auto; }
+.np-label.np-broke {
+  padding: 0 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
 
 .np[data-out="1"] .np-name { text-decoration: line-through; text-decoration-thickness: 2px; color: var(--mute); }
 .np[data-out="1"] .np-meter { box-shadow: inset 0 0 0 1px var(--mute); }
@@ -1005,6 +1021,16 @@ canvas.stage {
   line-height: 1.3;
 }
 
+/* The latency dial was turned: the game's tables are a round played again. */
+.closing .own-dial {
+  margin-top: 22px;
+  padding: 6px 12px;
+  box-shadow: inset 0 0 0 2px var(--paper);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
 /* Each table is headed by what its numbers are counted on. The recording's
    bar is filled; the two from the game are outlined, so the two bases cannot
    be taken for one. */
@@ -1051,7 +1077,11 @@ canvas.stage {
   vertical-align: top;
   border-bottom: 1px solid var(--rule);
 }
-.closing .own-row > td.own-lookout { text-align: left; white-space: nowrap; }
+/* A number and what it is out of stay on one line ("100 of 300"); the
+   lookout's badge goes under its name when the table needs the room. */
+.closing .own-row > td { white-space: nowrap; }
+.closing .own-row > td.own-lookout { text-align: left; white-space: normal; min-width: 190px; }
+.closing .own-lookout .lookout-name { white-space: nowrap; }
 .closing .own-lookout .lookout-name { font-size: 18px; }
 .closing .own-lookout .model-id { margin-left: 4px; }
 .closing .own-row[data-fixture="true"] .model-id { color: var(--mute); }

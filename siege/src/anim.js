@@ -48,20 +48,24 @@
 //              the king is never hurt behind a standing wall.
 //       alive  kingHp > 0
 //       doomed, doomedBy   resolve() counts the king dead the moment the
-//              visitor that takes his last hit point appears, and sends that
-//              castle no visitor after it; the board shows him alive until
-//              the blows have landed. From that visitor's appearance on,
-//              doomed is true and doomedBy is its event id (false and null
+//              visitor that takes his last hit point appears, and judges no
+//              visitor of that castle after it; the board shows him alive
+//              until the blows have landed. From that visitor's appearance
+//              on, doomed is true and doomedBy is its event id (false and null
 //              before, and for a castle that survives). doomed && alive is
-//              the stretch in which this castle's road empties while the
-//              others still get visitors.
-//       lamp   "dark" (the castle is out) | "alarm" | "looking" | "idle"
+//              the stretch in which visitors still set out for this castle,
+//              as for every other, and nobody judges them: see "unjudged".
+//       lamp   "dark" (the castle is out) | "alarm" | "looking" | "broke"
+//              (cannotPay and no look open) | "idle"
+//       cannotPay  the castle stands and the latest visitor the rules judged
+//              there was skipped: it could not pay to look. True from that
+//              visitor's appearance until the next one it pays a look for.
 //       stats  {stopped, missed, falseAlarms, wrongKind, skipped, lateStops}
 //              each result counted when what it names has happened on the
 //              board and the lookout has answered (see statT below)
 //       looks  looks paid for so far, failed ones included; a look is paid
 //              for when it opens
-//     actors   [{key, castle, eventId, role, unit, phase, along, p, flagged, count}]
+//     actors   [{key, castle, eventId, role, unit, phase, along, p, dur, due, flagged, count, slot}]
 //       role     "visitor" | "defender" | "scout"
 //       unit     a sprite id of units.js
 //       phase    visitors: "approach" | "wait" | "leave" | "enter" | "strike"
@@ -71,8 +75,28 @@
 //                the gate, rising as they walk out. Both measure the same
 //                road, so a defender at d stands where a visitor at 1 - d is.
 //       p        0..1 through the current phase
+//       dur      how many seconds the current phase lasts (> 0): p * dur seconds
+//                of it are over, (1 - p) * dur are left. For bodies that keep a
+//                pace of their own in seconds (moves.js); along and p alone say
+//                where they are.
+//       due      seconds until the visitor of this event is at the gate (its
+//                hitT - t; below 0 once it is), for the visitor and for those
+//                sent out against it alike: defenders can set out in time.
 //       flagged  the lookout raised the alarm about this visitor
+//       skipped  a visitor nobody looked at because the castle could not pay
+//                (result "skipped"); false for everyone else
+//       keepClearOf  festival visitors only: the event ids of the ladder
+//                crews that can be on the board with it (from the scenario's
+//                times, the same at every castle). moves.js keeps the
+//                festival off the sites they come from.
 //       count    the squad size (1 for visitors and the scout)
+//       slot     0, 1, 2, ...: defenders on the board at the same moment as
+//                others who stand in the same part of this castle (on the
+//                wall, in the court, in the field, at the bridge) get
+//                different slots, so that they can be given places of their
+//                own. The lowest slot free when they appear; 0 whenever nobody
+//                else is out there. Visitors have 0, but for the rams: two
+//                rams on the board at once have slots of their own as well.
 //       key      castle|eventId|unit, the same for the actor's whole life
 //     effects  [{castle, eventId, type, p, along}], "dark" also {purse, price}
 //       type     "beam" | "ring" | "burst" | "coin" | "hit" | "dark"
@@ -87,7 +111,8 @@
 //                appears.)
 //
 // When things are seen, for event e at a castle with Outcome o and recorded
-// answer a (a castle with no Outcome for e shows nothing for e):
+// answer a (a castle with no Outcome for e shows nothing for e, but see
+// "unjudged" below):
 //
 //   t0      = e.t                      the visitor appears; the look opens
 //             and all of o.goldDelta is booked (see gold). A skipped visitor
@@ -118,6 +143,14 @@
 //   false_alarm,           the visitor turns round at the defenders ("leave")
 //   turned_away_festival   and walks the road back; if they are not there yet
 //                          it waits at the gate ("wait") until spawnT
+//
+// unjudged   a visitor that sets out at a doomed castle (doomedT <= e.t, no
+//            Outcome there) before the castle is out: it walks up the road
+//            like at the other castles ("approach" from e.t to e.t + travel,
+//            then "wait" at the gate), never flagged, with no look, no
+//            defenders and no effect, and it goes with the others a tail
+//            after the fall. One that would set out later is not shown. So
+//            the road of a castle about to fall stays as busy as any other.
 //
 // A castle is out from the moment its shown kingHp reaches 0, which is when
 // the last blow resolve() counted has landed: alive false, lamp "dark", and
@@ -162,6 +195,22 @@ export const COUNTER_UNITS = deepFreeze({
   scout: ["lone_scout"],
 });
 
+// Where the defenders of each sprite stand, for `slot`: those who share a place share the numbers.
+const PLACE_OF = {
+  def_archers: "wall",
+  mason: "wall",
+  shields: "court",
+  brace: "court",
+  patrol: "field",
+  sortie: "field",
+  lone_scout: "field",
+  gatekeeper: "bridge",
+  barricade: "bridge",
+};
+
+// Visitors who get a slot as well: the rams, which are as wide as the gate.
+const SLOTTED_VISITORS = new Set(["ram"]);
+
 const STAT_FOR = {
   stopped: "stopped",
   late: "lateStops",
@@ -188,6 +237,29 @@ function travelOf(event, config) {
     throw new Error(`event ${event.id}: no travel time for the truth label "${event.truth}"`);
   }
   return travel;
+}
+
+// How long a ladder crew may be at the wall once it is there, as far as a
+// festival keeping out of its way is concerned.
+const LADDER_STAY_S = 3;
+
+// Per festival event: the ladder crews that can be on the board with it, at
+// any castle, from the scenario's times alone: a festival is on the road for
+// up to two walks (there and, turned away, back), a ladder crew from its
+// setting out until LADDER_STAY_S after it reaches the wall. moves.js keeps
+// the festival's second half off the sites those crews come from.
+function laddersNearFestivals(ordered, config) {
+  const ladders = ordered.filter((event) => event.truth === "ladder_crew");
+  const near = new Map();
+  for (const event of ordered) {
+    if (event.truth !== "festival") continue;
+    const end = event.t + 2 * HARMLESS_TRAVEL_S + TAIL_S;
+    near.set(
+      event.id,
+      Object.freeze(ladders.filter((l) => l.t < end && l.t + travelOf(l, config) + LADDER_STAY_S > event.t).map((l) => l.id)),
+    );
+  }
+  return near;
 }
 
 // A stretch of one actor's life: from..to in seconds, along going a0 -> a1.
@@ -288,7 +360,7 @@ function defenderScript(outcome, hitT) {
 }
 
 // One castle's part of the show.
-function planCastle(name, outcomes, answers, eventOf, config) {
+function planCastle(name, outcomes, answers, eventOf, ordered, config, ladderNear = new Map()) {
   // As in sim.js: the first answer per event counts.
   const answerFor = new Map();
   for (const answer of answers ?? []) {
@@ -463,7 +535,10 @@ function planCastle(name, outcomes, answers, eventOf, config) {
     const beat = {
       eventId: event.id,
       unit: visitorUnit(event.truth),
+      skipped: outcome.result === "skipped",
+      keepClearOf: ladderNear.get(event.id) ?? null,
       t0,
+      hitT,
       lookEnd: answerT,
       alarmT,
       alarmEnd: alarmT === null ? null : alarmT + EFFECT_S,
@@ -504,7 +579,73 @@ function planCastle(name, outcomes, answers, eventOf, config) {
     beats.push(beat);
   }
 
+  // The visitors who set out after the one that sealed the castle and before
+  // the king falls on the board. resolve() sends the castle no visitor after
+  // the seal, so they have no Outcome here: nobody looks at them, nobody is
+  // sent out, they cost and pay nothing. But they set out like everywhere
+  // else, so they are on the road: up it, held at the gate if they get there
+  // first, gone a tail after the fall like everyone on it.
+  if (doomedT !== null && deathT !== null) {
+    const ruled = new Set(outcomes.map((outcome) => outcome.eventId));
+    for (const event of ordered) {
+      if (event.t < doomedT || event.t >= deathT || ruled.has(event.id)) continue;
+      const t0 = event.t;
+      const hitT = t0 + travelOf(event, config);
+      const end = deathT + TAIL_S;
+      const visitor = lasting([stretch("approach", t0, hitT, 0, 1), stretch("wait", hitT, end, 1, 1)]);
+      beats.push({
+        eventId: event.id,
+        unit: visitorUnit(event.truth),
+        skipped: false,
+        keepClearOf: ladderNear.get(event.id) ?? null,
+        t0,
+        hitT,
+        lookEnd: null,
+        alarmT: null,
+        alarmEnd: null,
+        visitor,
+        role: "defender",
+        count: 1,
+        sprites: [],
+        defender: [],
+        effects: [],
+        start: t0,
+        end,
+      });
+    }
+  }
+
   beats.sort((a, b) => a.start - b.start);
+  // slot: the defenders of beats that are on the board at the same time and stand in the same part
+  // of the castle (PLACE_OF) stand apart. Each beat takes the lowest number no beat it overlaps with
+  // and shares a place with has taken yet, in the order they start: deterministic, and 0 for all but
+  // the crowded moments.
+  for (let b = 0; b < beats.length; b += 1) {
+    const beat = beats[b];
+    beat.slot = 0;
+    if (beat.sprites.length === 0) continue;
+    const taken = new Set();
+    for (let o = 0; o < b; o += 1) {
+      const other = beats[o];
+      if (other.sprites.length === 0 || other.end <= beat.start) continue;
+      if (other.sprites.some((sprite) => beat.sprites.some((mine) => (PLACE_OF[mine] ?? mine) === (PLACE_OF[sprite] ?? sprite)))) {
+        taken.add(other.slot);
+      }
+    }
+    while (taken.has(beat.slot)) beat.slot += 1;
+  }
+  // The same for the visitors who are too big to share the gate: two rams on the board at once.
+  for (let b = 0; b < beats.length; b += 1) {
+    const beat = beats[b];
+    beat.visitorSlot = 0;
+    if (!SLOTTED_VISITORS.has(beat.unit)) continue;
+    const taken = new Set();
+    for (let o = 0; o < b; o += 1) {
+      const other = beats[o];
+      if (other.unit === beat.unit && other.end > beat.start) taken.add(other.visitorSlot);
+    }
+    while (taken.has(beat.visitorSlot)) beat.visitorSlot += 1;
+  }
   // openUntil: the latest end among this beat and all before it. frameAt walks
   // back from the last beat that has started and stops where this is passed.
   let openUntil = Number.NEGATIVE_INFINITY;
@@ -515,7 +656,12 @@ function planCastle(name, outcomes, answers, eventOf, config) {
 
   const lastStep = steps.length > 0 ? steps[steps.length - 1].t : 0;
   const lastEnd = beats.length > 0 ? beats[beats.length - 1].openUntil : 0;
-  return { plan: { deathT, doomedT, doomedBy, steps, beats }, finished: Math.max(lastStep, lastEnd) };
+  // purse: per visitor the rules judged, while the castle stands, whether it
+  // was skipped because the castle could not pay. frameAt reads the latest.
+  const purse = drafts
+    .filter((draft) => stillUp(draft.t0))
+    .map((draft) => ({ t: draft.t0, broke: draft.outcome.result === "skipped" }));
+  return { plan: { deathT, doomedT, doomedBy, steps, beats, purse }, finished: Math.max(lastStep, lastEnd) };
 }
 
 export function buildShow({ events, answersByModel, round, lookouts }, config = CONFIG) {
@@ -539,10 +685,11 @@ export function buildShow({ events, answersByModel, round, lookouts }, config = 
   for (const outcome of round.timeline) outcomesOf.get(outcome.model)?.push(outcome);
 
   const plans = {};
+  const ladderNear = laddersNearFestivals(ordered, config);
   let finished = 0;
   for (const name of castles) {
     if (!Object.hasOwn(round.castles, name)) throw new Error(`the lookout "${name}" has no castle in the round`);
-    const planned = planCastle(name, outcomesOf.get(name), answersByModel?.[name], eventOf, config);
+    const planned = planCastle(name, outcomesOf.get(name), answersByModel?.[name], eventOf, ordered, config, ladderNear);
     plans[name] = planned.plan;
     finished = Math.max(finished, planned.finished);
   }
@@ -612,6 +759,8 @@ export function frameAt(show, t) {
     const state = step < 0 ? null : plan.steps[step];
     const alive = plan.deathT === null || time < plan.deathT;
     const doomed = plan.doomedT !== null && time >= plan.doomedT;
+    const judged = lastAtOrBefore(plan.purse, "t", time);
+    const cannotPay = alive && judged >= 0 && plan.purse[judged].broke;
 
     let looking = false;
     let ringing = false;
@@ -632,7 +781,7 @@ export function frameAt(show, t) {
       const walking = stretchAt(beat.visitor, time);
       if (walking) {
         const p = progress(walking, time);
-        frame.actors.push({
+        const shown = {
           key: `${name}|${beat.eventId}|${beat.unit}`,
           castle: name,
           eventId: beat.eventId,
@@ -641,9 +790,15 @@ export function frameAt(show, t) {
           phase: walking.phase,
           along: alongAt(walking, p),
           p,
+          dur: walking.to - walking.from,
+          due: beat.hitT - time,
           flagged,
+          skipped: beat.skipped,
           count: 1,
-        });
+          slot: beat.visitorSlot,
+        };
+        if (beat.keepClearOf !== null) shown.keepClearOf = beat.keepClearOf;
+        frame.actors.push(shown);
       }
 
       const standing = beat.sprites.length > 0 ? stretchAt(beat.defender, time) : null;
@@ -660,8 +815,12 @@ export function frameAt(show, t) {
             phase: standing.phase,
             along,
             p,
+            dur: standing.to - standing.from,
+            due: beat.hitT - time,
             flagged: false,
+            skipped: false,
             count: beat.count,
+            slot: beat.slot,
           });
         }
       }
@@ -691,7 +850,8 @@ export function frameAt(show, t) {
       alive,
       doomed,
       doomedBy: doomed ? plan.doomedBy : null,
-      lamp: !alive ? "dark" : ringing ? "alarm" : looking ? "looking" : "idle",
+      lamp: !alive ? "dark" : ringing ? "alarm" : looking ? "looking" : cannotPay ? "broke" : "idle",
+      cannotPay,
       stats: state
         ? { ...state.stats }
         : { stopped: 0, missed: 0, falseAlarms: 0, wrongKind: 0, skipped: 0, lateStops: 0 },

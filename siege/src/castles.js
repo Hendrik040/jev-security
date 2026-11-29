@@ -9,7 +9,7 @@
 //   wallStands(castle, wallHp, x, y) -> whether the wall at that tile still carries its wall-walk
 //
 //   castle = board.territories[i].castle: { x, y, size: 7, design: 'a'|'b'|'c'|'d', ... }
-//   state  = { wallHp 0..1, kingHp 0..1, alive, lamp: 'idle'|'looking'|'alarm'|'dark',
+//   state  = { wallHp 0..1, kingHp 0..1, alive, lamp: 'idle'|'looking'|'alarm'|'broke'|'dark',
 //              portcullis: boolean, repair: boolean | 'scaffold' (the scaffold without the
 //              castle's own small mason, for a page that draws its masons as figures),
 //              hitAt: seconds|null,
@@ -1283,9 +1283,10 @@ function mason(g, p, t) {
 }
 
 /**
- * The lookout's lamp on its mast, centred on c. One lantern, four states:
+ * The lookout's lamp on its mast, centred on c. One lantern, five states:
  * idle an unlit ring, looking the ring with dots ticking round it, alarm a
- * pink disc with rays, dark a broken ring. It is the thing the whole show
+ * pink disc with rays, broke (the castle cannot pay to look) the ring crossed
+ * out by a white bar, dark a broken ring. It is the thing the whole show
  * hangs on, so it is the largest small thing on the castle: a ring 15 pixels
  * across on a mast two pixels thick.
  */
@@ -1317,6 +1318,10 @@ function drawLamp(g, c, foot, mode, t) {
     }
   } else if (mode === 'dark') {
     ring(PAPER, 5);
+  } else if (mode === 'broke') {
+    // the castle cannot pay to look: the whole ring, crossed out by one thick white bar
+    ring(PAPER);
+    g.sline(X + 6, Y - 6, X - 6, Y + 6, PAPER, 0, 0, 3);
   } else {
     ring(PAPER);
     if (mode === 'looking') {
@@ -1492,7 +1497,7 @@ function pieceItem(rec, piece) {
   };
 }
 
-const LAMPS = ['idle', 'looking', 'alarm', 'dark'];
+const LAMPS = ['idle', 'looking', 'alarm', 'broke', 'dark'];
 
 /**
  * The draw list of one castle: [{ key, draw(ctx) }]. Add your figures (key =

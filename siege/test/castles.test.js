@@ -556,3 +556,23 @@ test("repair: \"scaffold\" puts up the scaffold and leaves the mason to the figu
     assert.ok(withMason > scaffold, `${c.design}: the castle's own mason adds to it (${withMason} against ${scaffold})`);
   }
 });
+
+// ------------------------------------------------------- fix round: cannot pay
+
+test("a lamp that cannot pay to look is crossed out: white, unlike quiet and unlike the king's fall", () => {
+  for (const t of T) {
+    const idle = picture(t.castle, INTACT, 0);
+    const dark = picture(t.castle, { ...INTACT, lamp: "dark" }, 0);
+    const broke = picture(t.castle, { ...INTACT, lamp: "broke" }, 0);
+    assert.ok(differs(idle, broke) >= 12, `${t.castle.design}: the crossed lamp differs from a quiet one by ${differs(idle, broke)} pixels`);
+    assert.ok(differs(dark, broke) >= 12, `${t.castle.design}: and from a dark one`);
+    assert.equal(pinks(broke), 0, "pink is the alarm and nothing else");
+    // Only around the lamp: the stone is the same.
+    const L = castleLayout(t.castle);
+    const [bx, by] = iso.toScreen(L.beacon.x, L.beacon.y, L.beacon.z);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const k = y * W + x;
+      if (idle.lum[k] !== broke.lum[k]) assert.ok(Math.abs(x - bx) <= 12 && Math.abs(y - by) <= 12, `${t.castle.design}: ${x}, ${y} changed`);
+    }
+  }
+});

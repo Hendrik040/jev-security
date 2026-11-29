@@ -8,7 +8,7 @@
 // same way every time and in every territory.
 //
 //   buildBoard({width = 960, height = 540}) -> board   (deep-frozen)
-//   routeFor(board, index, unit, eventId, body?) -> route
+//   routeFor(board, index, unit, eventId, body?, avoid?) -> route
 //   pointOnRoute(route, s) -> {x, y, dx, dy}
 //   territoryAt(board, sx, sy) -> index | -1
 //   seedOf(text) -> integer, rand(seed, n) -> [0, 1)
@@ -90,7 +90,9 @@
 //   scouts, ladder_crew, archers  wood (5 in 10), camp, landing
 //   swarm                       per body: all four sites in turn
 //   festival                    per body: even bodies the village road, odd
-//                               bodies one other site
+//                               bodies one other site, never one that a
+//                               ladder crew on the board with it comes from
+//                               (routeFor's `avoid`)
 // A crowd without `body` gets one route to the gate itself (the swarm from
 // one site, the festival up the road); with a body number each body gets its
 // own start, its own sway and its own place in a fan before the gate (the
@@ -501,20 +503,40 @@ function mouth(site) {
   return [-1, 1].map((k) => keepIn([s.at[0] + s.along[0] * k * reach, s.at[1] + s.along[1] * k * reach]));
 }
 
+const NONE = Object.freeze([]);
+const FESTIVAL_OTHER = Object.freeze(["wood", "camp", "landing"]);
+const CROWD_HALF = 6; // moves.js draws a crowd as 12 bodies: 6 of them the festival's other half
+
 /** One route in tiles from the castle's centre. The same for every territory. */
-function plan(unit, eventId, body) {
+function plan(unit, eventId, body, avoid = NONE) {
   const kind = KIND[unit];
   const event = seedOf(`${SALT}|${unit}|${eventId}`);
-  const own = body === undefined ? event : seedOf(`${SALT}|${unit}|${eventId}|${body}`);
+  let own = body === undefined ? event : seedOf(`${SALT}|${unit}|${eventId}|${body}`);
 
   // where from
-  let site;
+  let site, resited = false;
   if (unit === "swarm" && body !== undefined) site = SITES[(body + Math.floor(rand(event, 0) * 4)) % 4];
-  else if (unit === "festival") site = body !== undefined && body % 2 === 1 ? ["wood", "camp", "landing"][Math.floor(rand(event, 0) * 3)] : "village";
-  else site = pick(kind.from, rand(event, 0));
+  else if (unit === "festival") {
+    // the other half comes from a site no ladder crew on the board with it comes from; the road if there is none
+    const free = FESTIVAL_OTHER.filter((s) => !avoid.includes(s));
+    const other = body !== undefined && body % 2 === 1;
+    site = other && free.length > 0 ? free[Math.floor(rand(event, 0) * free.length)] : "village";
+    if (other && avoid.length > 0) {
+      resited = true;
+      own = seedOf(`${SALT}|${unit}|${eventId}|${body}|${avoid.join(",")}`);
+    }
+  } else site = pick(kind.from, rand(event, 0));
   const lane = laneOf(eventId, event);
   // (on the road the lane is the line a walker keeps to, below; where he steps out of the village is his own)
-  const start = startAt(site, own, 10, kind.crowd && body !== undefined, body === undefined && site !== "village" ? lane : null);
+  let start = startAt(site, own, 10, kind.crowd && body !== undefined, body === undefined && site !== "village" ? lane : null);
+  if (resited) {
+    // sent elsewhere than it would have gone: the other half steps out spread evenly along the site's
+    // mouth, one place each, and on the road it comes up behind the first half rather than among it
+    const s = R_SITES[site], reach = site === "village" ? VILLAGE_WIDE : s.reach;
+    const k = (((body - 1) / 2 + 0.5) / (CROWD_HALF) * 2 - 1) * reach;
+    const c = s.lo + rand(own, 11) * (s.hi - s.lo) + (site === "village" ? 0.6 : 0);
+    start = keepIn([s.at[0] + s.along[0] * k + s.across[0] * c, s.at[1] + s.along[1] * k + s.across[1] * c]);
+  }
 
   // where to
   let target = "gate", slot = 0, spot = R_GATE, out = [0, 1];
@@ -634,14 +656,18 @@ const routes = new WeakMap();
  *   unit     a visitor's sprite id: an attack kind, "villager" or "festival"
  *   eventId  what the variety is derived from
  *   body     for the two crowds: which body (0, 1, 2, ...)
+ *   avoid    festival only: sites ("wood", "camp", "landing") that ladder crews
+ *            on the board with it come from. Its other half takes a site not
+ *            in the list, or the village road when all three are.
  * The result is frozen and remembered, so asking again every frame is cheap.
  */
-export function routeFor(board, index, unit, eventId, body) {
+export function routeFor(board, index, unit, eventId, body, avoid) {
   const t = board.territories[index];
   if (!t) throw new RangeError(`no territory ${index}`);
   if (!Object.hasOwn(KIND, unit)) throw new RangeError(`no route for unit "${unit}" (visitors only: ${Object.keys(KIND).join(", ")})`);
   if (body !== undefined && !(KIND[unit].crowd && Number.isInteger(body) && body >= 0)) body = undefined;
-  const key = `${unit}|${eventId}|${body ?? ""}`;
+  const away = unit === "festival" && Array.isArray(avoid) ? FESTIVAL_OTHER.filter((s) => avoid.includes(s)) : NONE;
+  const key = `${unit}|${eventId}|${body ?? ""}${away.length > 0 ? `|${away.join(",")}` : ""}`;
   let mine = routes.get(board);
   if (!mine) routes.set(board, (mine = [new Map(), new Map(), new Map(), new Map()]));
   let route = mine[index].get(key);
@@ -649,7 +675,7 @@ export function routeFor(board, index, unit, eventId, body) {
   let rel = plans.get(key);
   if (!rel) {
     if (plans.size >= PLAN_LIMIT) plans.clear();
-    plans.set(key, (rel = plan(unit, eventId, body)));
+    plans.set(key, (rel = plan(unit, eventId, body, away)));
   }
   const cx = t.castle.x + t.castle.size / 2, cy = t.castle.y + t.castle.size / 2;
   route = deepFreeze({

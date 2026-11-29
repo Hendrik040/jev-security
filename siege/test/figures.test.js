@@ -281,6 +281,15 @@ function colours(canvas) {
   return seen;
 }
 
+/** The [x, y] of every pixel of one colour in a baked sprite. */
+function pixelsOf(canvas, colour) {
+  const d = canvas.image.data, w = canvas.image.width, out = [];
+  for (let p = 0; p < d.length; p += 4) {
+    if (d[p + 3] && ((d[p] << 16) | (d[p + 1] << 8) | d[p + 2]) === colour) out.push([(p >> 2) % w, Math.floor((p >> 2) / w)]);
+  }
+  return out;
+}
+
 test('drawFigure: one drawImage of a baked sprite, pure palette colours only, pink only when called out', () => {
   const made = fakeDom();
   try {
@@ -358,6 +367,33 @@ function extent(call, colour) {
 }
 const drawn = (id, opt) => { const ctx = recorder(); drawFigure(ctx, 0, 0, id, opt); return ctx.calls[0]; };
 const hexC = (name) => parseInt(PALETTE[name].slice(1), 16);
+
+test('the festival: one pennant to a knot of three, so a called-out crowd reads mostly pink', () => {
+  // The critic's case: one green pennant per body made a green thicket over
+  // the gate that hid the pink of a crowd the lookout had called out.
+  fakeDom();
+  try {
+    const sprite = (opt) => { const ctx = recorder(); drawFigure(ctx, 0, 0, 'festival', opt); return ctx.calls[0].canvas; };
+    const cloth = parseInt(PALETTE.cloth.slice(1), 16);
+    for (const pose of ['walk', 'stand', 'act']) {
+      const P = FIGURES.festival.poses[pose];
+      for (let f = 0; f < P.frames; f++) {
+        for (const dir of [1, -1]) {
+          const t = (f + 0.01) / P.fps;
+          const hot = colours(sprite({ pose, t, walkT: t, dir, flagged: true }));
+          const pink = hot.get(PINK) || 0, green = hot.get(cloth) || 0;
+          assert.ok(green > 0, `festival ${pose} ${f}: still a pennant`);
+          assert.ok(pink >= 4 * green, `festival ${pose} ${f}: ${pink} pink pixels against ${green} green`);
+          // one pennant: the green is in one piece no wider than a pennant
+          const xs = pixelsOf(sprite({ pose, t, walkT: t, dir }), cloth).map((q) => q[0]);
+          assert.ok(Math.max(...xs) - Math.min(...xs) <= 12, `festival ${pose} ${f}: green ${Math.max(...xs) - Math.min(...xs) + 1} px across`);
+        }
+      }
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
 
 test('the ram is a log through a shed: it sticks out at both ends, and swings ten pixels when it rams', () => {
   fakeDom();

@@ -35,7 +35,7 @@
 import { CONFIG } from "./config.js";
 import { CAST, COUNTER_TEXT } from "./cast.js";
 import { COUNTERS, SCOUT, decide, isAttack, squadFor } from "./rules.js";
-import { formatMoney, formatMs } from "./format.js";
+import { formatGold, formatGoldHundredths, formatMoney, formatMs } from "./format.js";
 
 export const SECTIONS = Object.freeze(["seen", "cards", "code", "table", "happened"]);
 
@@ -151,10 +151,17 @@ const tidy = (x, places) => {
   return Math.round(x * scale) / scale;
 };
 
-const fmtGold = (x) => fmtNum(tidy(x, 2));
+// Gold to the hundredth, cut and never rounded up (format.js).
+const fmtGold = formatGoldHundredths;
 // A change, never a level: "+20", "-40", and a zero in words, so that "King 0"
 // cannot be read as a dead king.
-const fmtDelta = (x) => (isNumber(x) ? (x === 0 ? "no change" : x > 0 ? `+${fmtGold(x)}` : fmtGold(x)) : "not known");
+const fmtDelta = (x) => {
+  if (!isNumber(x)) return "not known";
+  if (x === 0) return "no change";
+  const written = fmtGold(x);
+  if (x < 0) return written;
+  return written.startsWith("under") ? `${written} gained` : `+${written}`;
+};
 const fmtUsd = (x) => `$${fmtNum(x)}`;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -983,6 +990,9 @@ function medianOf(numbers) {
 //                       (looked + skipped + notReached = visitors)
 //     paidUsd           recorded cost of the looks the castle paid for, failed
 //                       calls included
+//     medianLatencyS    median recorded latency_s of the answered looks the
+//                       castle paid for (the scoreboard's "median answer
+//                       time" at the end); null if none. Not moved by the dial
 //     attackers         attackers in the scenario
 //     attackersFaced    attackers among the visitors faced (stats.stopped +
 //                       lateStops + wrongKind + missed + attackersUnjudged)
@@ -1010,6 +1020,10 @@ function gameOf(loaded, round, name, answers) {
   const paidAnswers = lookedRows.map((outcome) => answerFor.get(outcome.eventId));
   const hole = paidAnswers.some((answer) => answer?.ok === true && !isNumber(answer.cost_usd));
   const paid = paidAnswers.reduce((total, answer) => total + (isNumber(answer?.cost_usd) ? answer.cost_usd : 0), 0);
+  // As the scoreboard takes it: the answered looks the castle paid for, recorded latency.
+  const median = medianOf(
+    paidAnswers.filter((answer) => answer?.ok === true && isNumber(answer.latency_s)).map((answer) => answer.latency_s),
+  );
   const attackersFaced = rows.filter((outcome) => isAttack(outcome.truth)).length;
   const fell = castle.alive === false;
   const last = rows.length > 0 ? rows[rows.length - 1] : null;
@@ -1020,6 +1034,7 @@ function gameOf(loaded, round, name, answers) {
     skipped: rows.length - lookedRows.length,
     notReached: events.length - rows.length,
     paidUsd: hole ? null : tidy(paid, 12),
+    medianLatencyS: median === null ? null : tidy(median, 9),
     attackers: events.filter((event) => isAttack(own(event, "truth"))).length,
     attackersFaced,
     attackersUnjudged: rows.filter((outcome) => !isObject(outcome.decision) && isAttack(outcome.truth)).length,
@@ -1132,8 +1147,11 @@ function shared(entries, read) {
 //
 // Each table is headed by its base, and every count from the game stands next
 // to the number it is out of.
-function renderOwn(summary, meta) {
+function renderOwn(summary, meta, latencyScale, config) {
   const entries = list(summary).filter(isObject);
+  const dial = isNumber(latencyScale) && latencyScale > 0 && latencyScale !== 1 ? latencyScale : null;
+  const levelOf = (entry, name, full) =>
+    isObject(entry.final) && isNumber(entry.final[name]) ? `${count(entry.final[name])} of ${count(full)}` : state(entry, name);
   const scenario = own(meta, "scenario_file");
   const round = own(meta, "round");
   const allFixtures = entries.length > 0 && entries.every((entry) => entry.fixture !== false);
@@ -1233,7 +1251,7 @@ function renderOwn(summary, meta) {
             ? el("span", { class: "unpriced" }, ` (${plural(entry.unpricedLooks, "look", "looks")} without a recorded price)`)
             : null,
         ),
-        el("td", null, usd(entry.costPerMillionUsd, (value) => `$${fmtNum(tidy(value, 2))}`)),
+        el("td", null, usd(entry.costPerMillionUsd, (value) => formatMoney(value, { places: 2 }))),
         el("td", null, total(entry.totalCostUsd)),
       ],
     ),
@@ -1244,26 +1262,44 @@ function renderOwn(summary, meta) {
       "Latency is the median of the answered looks. Cost per look is the recorded cost of the answered looks divided by their number; per million looks is that times 1,000,000.",
     ),
 
+    dial === null
+      ? null
+      : el(
+          "p",
+          { class: "own-dial" },
+          `In the game the lookouts answered ${dial > 1 ? `${fmtNum(dial)}x slower` : `${fmtNum(1 / dial)}x faster`} than recorded: `,
+          "the two tables below are the round played again at that speed. The table above is the recording as it is.",
+        ),
     el("h4", { class: "own-base", "data-base": "visitors" }, "In the game: what each castle looked at and paid for"),
     table(
       "visitors",
-      ["lookout", "visitors faced", "looked at", "skipped, could not pay", "never reached", "paid for looks", "king", "walls", "gold"],
+      ["lookout", "visitors faced", "looked at", "skipped, could not pay", "never reached", "paid for looks", "median answer time", "king", "walls", "gold"],
       (entry) => [
         el("td", null, outOf(entry, "faced", "visitors")),
         el("td", null, met(entry, "looked")),
         el("td", null, met(entry, "skipped")),
         el("td", null, met(entry, "notReached")),
         el("td", null, gameOfEntry(entry) === null ? "no castle" : total(entry.game.paidUsd)),
-        el("td", { "data-alive": isObject(entry.final) ? flag(entry.final.alive === true) : null }, state(entry, "kingHp")),
-        el("td", null, state(entry, "wallHp")),
-        el("td", null, isObject(entry.final) && isNumber(entry.final.gold) ? fmtGold(entry.final.gold) : state(entry, "gold")),
+        el(
+          "td",
+          null,
+          gameOfEntry(entry) === null
+            ? "no castle"
+            : isNumber(entry.game.medianLatencyS)
+              ? formatMs(entry.game.medianLatencyS * 1000)
+              : "no answered look",
+        ),
+        el("td", { "data-alive": isObject(entry.final) ? flag(entry.final.alive === true) : null }, levelOf(entry, "kingHp", config.kingHp)),
+        el("td", null, levelOf(entry, "wallHp", config.wallHp)),
+        el("td", null, isObject(entry.final) && isNumber(entry.final.gold) ? formatGold(entry.final.gold) : state(entry, "gold")),
       ],
     ),
     el(
       "p",
       { class: "hint" },
       `A castle that cannot pay for a look skips the visitor, and once its king has fallen no later visitor reaches it. Looked at + skipped + never reached = ${allVisitors} of the test set. `,
-      "Paid for looks is the recorded cost of the visitors the castle looked at, failed calls included.",
+      "Paid for looks is the recorded cost of the visitors the castle looked at, failed calls included. ",
+      "Median answer time is taken over the looks the castle paid for, as recorded, the same as on the scoreboard; the median latency above is over every answer in the recording.",
     ),
 
     el("h4", { class: "own-base", "data-base": "attackers" }, "In the game: the attackers each castle faced"),
@@ -1321,6 +1357,9 @@ function renderOwn(summary, meta) {
 //            totalCostUsd, ...) and its game-side numbers (stats, game) are
 //            shown in separate tables; do not put them in one row elsewhere.
 //   meta     the round's meta.json (for the round's and the scenario's name)
-export function renderClosing({ paper, summary, meta } = {}) {
-  return el("section", { class: "closing" }, renderPaper(paper), renderOwn(summary, meta)).html;
+//   latencyScale  the latency dial's step the summary's round was played at;
+//            when it is not 1 the card says so above the game's tables
+//   config   for the king's and the walls' full hit points (default CONFIG)
+export function renderClosing({ paper, summary, meta, latencyScale = 1, config = CONFIG } = {}) {
+  return el("section", { class: "closing" }, renderPaper(paper), renderOwn(summary, meta, latencyScale, config)).html;
 }

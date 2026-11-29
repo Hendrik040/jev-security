@@ -63,10 +63,12 @@
 //              down (0 up, 1 down). 0 otherwise. A drawing that animates
 //              "act" from a time can use act instead and will stay in step
 //              with the shots.
-//   shots    [{ kind: "arrow" | "boulder", from: {x, y, z}, to: {x, y, z}, p, rise }]
+//   shots    [{ kind: "arrow" | "boulder", from: {x, y, z}, to: {x, y, z}, p, rise, len? }]
 //     what is in the air this instant. p 0..1 along its arc, rise the height
-//     of the arc's top above the straight line, in pixels. Only archers, the
-//     catapult and the archers on the wall shoot.
+//     of the arc's top above the straight line, in pixels; len (arrows) the
+//     length of the shaft to draw, in stage pixels. Only archers, the
+//     catapult and the archers on the wall shoot. An archer may have two
+//     volleys in the air at once.
 //
 // Who is how many, and what they do (the audience tells the kinds apart by this):
 //   villager, impostor   one walker up the village road, each at a pace of
@@ -121,20 +123,30 @@
 //   king                 on his balcony (not an actor of the schedule; here
 //                        for callers that draw him the same way)
 
-import { DEFENDER_REACH } from "./anim.js";
+import { DEFENDER_OUT_S, DEFENDER_REACH, TAIL_S } from "./anim.js";
 import { rand, routeFor, seedOf } from "./board.js";
+import { FIGURES } from "./figures.js";
 
 // ---------------------------------------------------------------- constants
 
 const REACH = DEFENDER_REACH;
 
-/** Screen pixels a unit covers in one second of its walk cycle. walkT = pixels covered / STRIDE[unit]. */
-export const STRIDE = Object.freeze({
-  scouts: 80, swarm: 38, ram: 26, knights: 90, ladder_crew: 34, archers: 34, impostor: 34, catapult: 22,
-  villager: 34, festival: 34,
-  patrol: 90, barricade: 30, brace: 34, portcullis: 30, def_archers: 34, shields: 34, mason: 34,
-  gatekeeper: 34, sortie: 90, lone_scout: 90, king: 34,
-});
+/**
+ * Screen pixels a unit covers in one second of its walk cycle: the stride the
+ * figure itself publishes (FIGURES[unit].poses.walk.stride), so feet, hooves
+ * and wheels stick to the ground. walkT = pixels covered / STRIDE[unit]. It is
+ * also the unit's ordinary pace on the board; see PACE below for how far above
+ * it each kind may go.
+ */
+export const STRIDE = Object.freeze(Object.fromEntries(
+  ["scouts", "swarm", "ram", "knights", "ladder_crew", "archers", "impostor", "catapult", "villager", "festival",
+    "patrol", "barricade", "brace", "portcullis", "def_archers", "shields", "mason", "gatekeeper", "sortie", "lone_scout", "king"]
+    .map((id) => {
+      const stride = FIGURES[id] && FIGURES[id].poses.walk && FIGURES[id].poses.walk.stride;
+      if (!(Number.isFinite(stride) && stride > 0)) throw new Error(`figures.js publishes no walk stride for "${id}"`);
+      return [id, stride];
+    }),
+));
 
 /** The visitor a defender is the counter of: who it is assumed to be out for when `against` is not given. */
 export const OPPONENT = Object.freeze({
@@ -151,14 +163,35 @@ const DEFENDER = Object.freeze({
   patrol: "ride", barricade: "carry", brace: "walk", portcullis: "act", def_archers: "walk", shields: "walk",
   mason: "walk", gatekeeper: "walk", sortie: "ride", lone_scout: "ride", king: "stand",
 });
+// Who goes out to meet the visitor, and at how many strides (STRIDE) a second: riders at a canter, the
+// rest at a brisk walk. They do not stand about in the field: they come out in time to be in place 0.6 s
+// (the lone scout 1 s) before the visitor is, and are inside, off the board, until then (see meetPlan).
+const MEET_PACE = Object.freeze({ patrol: 1.4, sortie: 1.4, lone_scout: 1.4, barricade: 1.5, gatekeeper: 1.5, brace: 1.5 });
+// Where a squad of slot 0, 1, 2, ... stands on the wall or in a row, against slot 0: [along, back] in
+// tiles. Every two differ by a third of a tile or more.
+const SLOT_STEP = [[0, 0], [0.27, 0.26], [0, 0.52], [0.27, 0.78], [-0.27, 0.26], [-0.27, 0.78]];
+const RAM_FAN = 2.6; // tiles beside the way in a second ram comes up (a third twice as far): their boxes overlap by a quarter at most
 const CROWD = 12; // bodies of a swarm or a festival (a body of theirs is drawn as a knot of people)
 
 // Along the way (fractions of the visitor's approach).
-const SCOUT_LOOP_END = 0.87; // the loop is run; the runner stops and looks
-const SCOUT_DART = 0.93; // and goes for the wall
-const ARCHER_STOP = 0.68, ARROW_FLIGHT = 0.08, ARROW_EVERY = 0.12;
+const SCOUT_ARC = 0.25; // how much of the loop round the walls a scout runs: a quarter
+const SCOUT_LOOP_END = 0.87; // the arc is run; the runner stops and looks
+const SCOUT_DART = 0.92; // and goes for the wall
+// Archers stop at range at ARCHER_STOP of their way; on the way up, two volleys each, ARROW_EVERY apart,
+// each in the air for ARROW_FLIGHT of the way (about half a second at 3 s): long enough to be seen.
+const ARCHER_STOP = 0.68, ARROW_FLIGHT = 0.16, ARROW_EVERY = 0.11;
+// on "strike", and the archers on the wall, by the clock of the phase
+const ARROW_FLIGHT_S = 0.48, ARROW_EVERY_S = 0.42, WALL_FLIGHT_S = 0.55, WALL_EVERY_S = 0.9;
+// how long a drawing may make an arrow, in stage pixels: long enough to read in flight at 1x
+const ARROW_LEN = 12;
 const CATAPULT_STOP = 0.7, BOULDER_FLIGHT = 0.115;
-const KNIGHT_RALLY = 0.56, KNIGHT_HOME = 0.7, KNIGHT_AWAY = 0.86;
+// Knights: ride in to a rally point KNIGHT_CHARGE of the way short of the gate, charge home from there (the
+// fastest stretch of their way), then wheel away in a loop and charge back, landing with the blow. Of the
+// loop, the turn away takes KNIGHT_TURN of the time and the charge back the rest.
+const KNIGHT_RALLY = 0.59, KNIGHT_HOME = 0.7, KNIGHT_CHARGE = 0.2, KNIGHT_DEPTH = 2.3, KNIGHT_TURN = 0.6;
+// on "strike" a loop takes this long at full size; a shorter strike rides a smaller one
+const KNIGHT_STRIKE_LOOP_S = 1;
+const LOOP_STEPS = 64;
 const ARROW_RISE = 46, BOULDER_RISE = 120;
 const STANDOFF = 1.9; // riders stop this far short of the visitor
 const CLIMB = 20; // pixels up a ladder that take as long as one tile of walking
@@ -192,6 +225,22 @@ function makeTrack(xs, ys, zs, half, quarter) {
 }
 
 const routeTracks = new WeakMap();
+
+/** Screen pixels to one unit of length on a track that is measured on the screen. */
+const SCREEN_UNIT = 16;
+const evenTracks = new WeakMap();
+
+/** The same way, measured in screen pixels (over SCREEN_UNIT) instead of tiles: an even pace on it is an even pace on the screen. */
+function evenOnScreen(tr) {
+  let even = evenTracks.get(tr);
+  if (!even) {
+    const cum = new Float64Array(tr.n);
+    for (let k = 0; k < tr.n; k++) cum[k] = tr.scr[k] / SCREEN_UNIT;
+    even = { n: tr.n, xs: tr.xs, ys: tr.ys, zs: tr.zs, cum, scr: tr.scr, len: cum[tr.n - 1], slen: tr.slen };
+    evenTracks.set(tr, even);
+  }
+  return even;
+}
 
 /** A route of board.js as a track. */
 function routeTrack(route, iso) {
@@ -513,16 +562,19 @@ function castFor(board, index, actor, layout, against) {
   const unit = actor.unit;
   const visitor = Object.hasOwn(VISITOR, unit);
   if (!visitor && !Object.hasOwn(DEFENDER, unit)) throw new RangeError(`no moves for unit "${unit}"`);
-  let count = 1, versus = "";
+  let count = 1, versus = "", slot = 0;
   if (!visitor) {
     count = Number.isFinite(actor.count) ? Math.max(1, Math.min(8, Math.round(actor.count))) : 1;
     versus = typeof against === "string" && Object.hasOwn(VISITOR, against) ? against : OPPONENT[unit];
+    slot = Number.isInteger(actor.slot) && actor.slot > 0 ? Math.min(actor.slot, 12) : 0;
   }
-  const id = unit + "|" + actor.eventId + "|" + count + "|" + versus;
+  // a festival's way depends on the ladder crews it keeps clear of as well
+  const clear = unit === "festival" && Array.isArray(actor.keepClearOf) ? "|" + actor.keepClearOf.join(",") : "";
+  const id = unit + "|" + actor.eventId + "|" + count + "|" + versus + "|" + slot + clear;
   let cast = G.casts.get(id);
   if (!cast) {
     if (G.casts.size >= 4000) G.casts.clear();
-    cast = visitor ? visitorCast(board, index, G, unit, String(actor.eventId)) : defenderCast(board, index, G, unit, String(actor.eventId), count, versus);
+    cast = visitor ? visitorCast(board, index, G, unit, String(actor.eventId), actor.keepClearOf) : defenderCast(board, index, G, unit, String(actor.eventId), count, versus, slot);
     cast.keyOf = null;
     cast.keys = [];
     G.casts.set(id, cast);
@@ -536,7 +588,7 @@ function castFor(board, index, actor, layout, against) {
 
 const member = (seed) => ({
   seed, tr: null, A: null, L: null, E: null, S: null, D: null, k1: 0, k2: 0,
-  lag: 0, lat: 0, latFrom: 0, aside: 0, ex: 0, ey: 0, bulge: 0, phi: rand(seed, 1), slot: 0, order: 0, enter: null, inLen: 0,
+  lag: 0, lat: 0, latFrom: 0, latTo: 0, aside: 0, ex: 0, ey: 0, bulge: 0, phi: rand(seed, 1), slot: 0, order: 0, enter: null, inLen: 0,
 });
 
 /** The pace of its own every walker has: a little ahead or behind an even pace, never standing, never back. */
@@ -547,9 +599,34 @@ function ownPace(m, lead = 0.05, wave = 0.02) {
   return m;
 }
 
-function visitorCast(board, index, G, unit, eventId) {
+/**
+ * Where a knight is q of the way round his wheel (0 and 1 at the gate), the loop `size` of its full size:
+ * sets _x, _y and the way he is going on the ground, _hx, _hy. The loop is round: out to his side, away
+ * from the gate, across, and back at it; every rider of the squad to the same side, the outer one on
+ * the wider loop, so no two ways cross.
+ */
+function wheelAt(cast, m, q, size) {
+  const e = cast.end, A = cast.away * size, B = m.bulge * size;
+  const off = A * Math.sin(Math.PI * q) ** 2, side = B * Math.sin(TAU * q);
+  const doff = A * Math.PI * Math.sin(TAU * q), dside = B * TAU * Math.cos(TAU * q);
+  _x = e[0] - e[2] * off - e[3] * side + m.ex;
+  _y = e[1] - e[3] * off + e[2] * side + m.ey;
+  _hx = -e[2] * doff - e[3] * dside;
+  _hy = -e[3] * doff + e[2] * dside;
+}
+
+/** How far round his loop a knight is u of the way through the time of his wheel: the turn away is unhurried, the charge back fast. */
+const knightTurn = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u < KNIGHT_TURN ? (0.5 * u) / KNIGHT_TURN : 0.5 + (0.5 * (u - KNIGHT_TURN)) / (1 - KNIGHT_TURN));
+
+/** Screen pixels covered q of the way round a knight's loop of `size`. */
+function loopPx(cum, q, size) {
+  const f = clamp01(q) * LOOP_STEPS, i = Math.min(LOOP_STEPS - 1, Math.floor(f));
+  return size * (cum[i] + (cum[i + 1] - cum[i]) * (f - i));
+}
+
+function visitorCast(board, index, G, unit, eventId, keepClearOf) {
   const iso = board.iso;
-  const cast = { visitor: true, unit, G, pose: VISITOR[unit], stride: STRIDE[unit], loose: false, crowd: false, members: [], zone: 0, end: null, lead: null, route: null, stop: 2, section: null };
+  const cast = { visitor: true, unit, G, pose: VISITOR[unit], stride: STRIDE[unit], loose: false, crowd: false, members: [], zone: 0, closeBy: 0, end: null, lead: null, route: null, stop: 2, section: null };
   const seedOfBody = (k) => seedOf(eventId + "#" + k);
 
   if (unit === "swarm" || unit === "festival") {
@@ -558,7 +635,11 @@ function visitorCast(board, index, G, unit, eventId) {
     cast.crowd = true;
     const n = CROWD;
     const routes = [];
-    for (let k = 0; k < n; k++) routes.push(routeFor(board, index, unit, eventId, k));
+    // a festival's other half keeps off the sites the ladder crews on the board with it come from
+    const avoid = unit === "festival" && Array.isArray(keepClearOf)
+      ? keepClearOf.map((id) => routeFor(board, index, "ladder_crew", String(id)).site)
+      : undefined;
+    for (let k = 0; k < n; k++) routes.push(routeFor(board, index, unit, eventId, k, avoid));
     const times = crowdTimes(board, unit, eventId, n);
     for (let k = 0; k < n; k++) {
       const tr = routeTrack(routes[k], iso);
@@ -591,18 +672,31 @@ function visitorCast(board, index, G, unit, eventId) {
     [first, second].forEach((route, k) => {
       const tr = routeTrack(route, iso);
       const m = ownPace(member(seedOfBody(k)), 0.012, 0.004); // nearly even: a scout has no time to dawdle
-      const loopEnd = route.orbit ? route.orbit[1] * tr.len : tr.len * 0.97;
+      // The board's route comes from a site, runs once round the whole loop and darts at the wall:
+      // far more than two seconds of running. A scout is seen only for the last of it: he comes out
+      // of cover on the loop a quarter of the way round from where he will leave it, runs that arc,
+      // stops to look and darts. So his pace is a runner's, not a streak's.
+      // (He runs the arc at an even pace on the screen, not on the ground: a stretch that runs
+      // across the screen is twice as many pixels a tile as one that runs up it.)
+      const loopEndTiles = route.orbit ? route.orbit[1] * tr.len : tr.len * 0.97;
+      const fromTiles = route.orbit ? loopEndTiles - SCOUT_ARC * (route.orbit[1] - route.orbit[0]) * tr.len : 0;
+      const even = evenOnScreen(tr);
+      at(tr, loopEndTiles);
+      const loopEnd = _w / SCREEN_UNIT;
+      at(tr, fromTiles);
+      const from = _w / SCREEN_UNIT;
       const shift = k === 0 ? 0 : rand(m.seed, 6) * 0.012;
-      profile(m, tr, [0, SCOUT_LOOP_END - shift, SCOUT_DART - shift, 1], [0, loopEnd, loopEnd, tr.len], [OWN, LINEAR, RUSH]);
+      profile(m, even, [0, SCOUT_LOOP_END - shift, SCOUT_DART - shift, 1], [from, loopEnd, loopEnd, even.len], [OWN, LINEAR, LINEAR]);
       m.section = sectionOf(G, route);
       if (k === 1 && route.orbit) {
         // both run the same loop round the walls: the second keeps a step to the inside of it
-        // (the inside, so the bends make him no faster)
-        const from = route.orbit[0] * tr.len;
-        at(tr, from + 3);
+        // (the inside, so the bends make him no faster), from the moment he is seen
+        at(even, from + 1);
         const hx = _hx, hy = _hy, x0 = _x, y0 = _y;
         m.lat = 0.22 * (hx * (G.cy - y0) - hy * (G.cx - x0) >= 0 ? 1 : -1);
-        m.latFrom = from + 0.5; // once he is on the loop: the bend onto it may turn the other way
+        m.latFrom = from - 2;
+        // and back on the loop itself before he stops: the dart turns him square to the wall
+        m.latTo = loopEnd;
       }
       cast.members.push(m);
     });
@@ -627,11 +721,18 @@ function visitorCast(board, index, G, unit, eventId) {
 
   if (unit === "knights") {
     const n = 2 + (rand(seedOf(eventId), 5) < 0.5 ? 1 : 0);
-    // rally and wheel on the last straight stretch before the gate
-    const rally = Math.max(len * 0.4, len - 2.4), away = Math.max(len * 0.5, len - 2.3);
-    profile(lead, tr, [0, KNIGHT_RALLY, KNIGHT_HOME, KNIGHT_AWAY, 1], [0, rally, len, away, len], [OWN, SMOOTH, SMOOTH, SMOOTH]);
-    cast.zone = 2;
-    cast.away = len - away;
+    // ride in to the rally point, charge home from there: the last fifth of the way (and never less
+    // than three tiles) in a ninth of the time, a third again as fast as the ride in
+    // (at an even pace on the screen, not on the ground: see evenOnScreen)
+    const even = evenOnScreen(tr), units = even.len, perTile = units / len;
+    ownPace(lead, 0.02, 0.005); // a squad rides at an even pace: the charge is what stands out
+    const rally = Math.max(units * 0.4, units - Math.max(3 * perTile, KNIGHT_CHARGE * units));
+    profile(lead, even, [0, KNIGHT_RALLY, KNIGHT_HOME], [0, rally, units], [OWN, LINEAR]);
+    // they close up abreast on the last two tiles before the rally, and charge as a line
+    cast.zone = units - rally + 2 * perTile;
+    cast.closeBy = units - rally;
+    // how far from the gate the wheel takes them, in tiles
+    cast.away = Math.min(KNIGHT_DEPTH, len * 0.5);
     // abreast at the gate, square to the way in
     at(tr, len);
     const nx = -_hy, ny = _hx;
@@ -640,8 +741,22 @@ function visitorCast(board, index, G, unit, eventId) {
     for (let k = 0; k < n; k++) {
       const off = (k - (n - 1) / 2) * 0.5;
       // they wheel as one, all to the same side, the outer rider on the wider loop: no two ways cross
-      add(k, 0.25 * k, off, nx * off, ny * off).bulge = turn * (0.85 + turn * off * 0.5);
+      const m = add(k, 0.25 * k * perTile, off, nx * off, ny * off);
+      m.tr = even;
+      m.bulge = turn * (0.85 + turn * off * 0.5);
     }
+    // screen pixels each rider covers on his loop, q of the way round: his legs keep to his own way
+    cast.loops = cast.members.map((m) => {
+      const cum = new Float64Array(LOOP_STEPS + 1);
+      let px = 0, py = 0;
+      for (let i = 0; i <= LOOP_STEPS; i++) {
+        wheelAt(cast, m, i / LOOP_STEPS, 1);
+        const sx = (_x - _y) * iso.half, sy = (_x + _y) * iso.quarter;
+        if (i > 0) cum[i] = cum[i - 1] + Math.hypot(sx - px, sy - py);
+        px = sx; py = sy;
+      }
+      return cum;
+    });
     return cast;
   }
 
@@ -696,6 +811,11 @@ function visitorCast(board, index, G, unit, eventId) {
   if (unit === "ram") {
     ownPace(lead, 0.03, 0.01);
     profile(lead, tr, [0, 1], [0, len], [OWN]);
+    // square to the way in at the gate: the side a second ram comes up on
+    // square to the way in at the gate, on the side away from the castle: where a second ram comes up
+    at(tr, len);
+    const away = -_hy * (_x - G.cx) + _hx * (_y - G.cy) >= 0 ? 1 : -1;
+    cast.endN = [-_hy * away, _hx * away];
     add(0, 0, 0, 0, 0);
     return cast;
   }
@@ -817,12 +937,17 @@ function enterTrack(cast, m, k, x, y) {
 
 const visitorAt = (unit, eventId, along) => ({ key: "", unit, eventId, phase: "approach", along, p: along, flagged: false, count: 1 });
 
-function defenderCast(board, index, G, unit, eventId, count, versus) {
+function defenderCast(board, index, G, unit, eventId, count, versus, slot = 0) {
+  // Another squad of the same kind is out already (actor.slot > 0): this one takes places of its own,
+  // a step further back (`back` tiles) and half a place to the side (`side`, every other slot).
+  const back = 0.45 * Math.min(slot, 4), side = slot % 2 === 1 ? 1 : 0;
+  // on the wall-walk and in a row in the court there is less room: a place along and a step back each
+  const [slotAlong, slotDeep] = SLOT_STEP[slot % SLOT_STEP.length];
   const iso = board.iso;
-  const cast = { visitor: false, unit, G, pose: DEFENDER[unit], stride: STRIDE[unit], members: [], threat: null, shoots: unit === "def_archers" };
+  const cast = { visitor: false, unit, G, versus, pose: DEFENDER[unit], stride: STRIDE[unit], members: [], threat: null, shoots: unit === "def_archers" };
   const seed = seedOf(eventId + "|" + unit);
   const post = (way, face, extra) => {
-    const m = { tr: pathTrack(absolute(G, way), iso), delay: 0, span: 1, face, seed: seedOf(eventId + "|" + unit + "#" + cast.members.length), fixed: null, ...extra };
+    const m = { tr: pathTrack(absolute(G, way), iso), delay: 0, span: 1, rank: 0, gapTiles: 0, face, seed: seedOf(eventId + "|" + unit + "#" + cast.members.length), fixed: null, ...extra };
     m.phi = rand(m.seed, 1);
     cast.members.push(m);
     return m;
@@ -839,6 +964,8 @@ function defenderCast(board, index, G, unit, eventId, count, versus) {
       const part = Math.min(gap / (m.tr.len || 1), 0.3 / Math.max(1, n - 1));
       m.delay = part * rank;
       m.span = 1 - part * (n - 1);
+      m.rank = rank;
+      m.gapTiles = gap;
     });
   };
   const facing = (from, to) => ((to[0] - from[0]) - (to[1] - from[1]) >= 0 ? 1 : -1);
@@ -849,7 +976,13 @@ function defenderCast(board, index, G, unit, eventId, count, versus) {
   const doorSide = wallSide(G.door);
   const doorsFor = (ends) => {
     const sign = G.door[doorSide] < 0 ? -1 : 1;
-    const lane = (off) => { const spot = [G.door[0], G.door[1]]; spot[doorSide] = sign * (COURT_RING + off); return spot; };
+    const lane = (off) => {
+      const spot = [G.door[0], G.door[1]];
+      spot[doorSide] = sign * (COURT_RING + off);
+      // (another squad there already: a step further from the corner, towards the middle of the court)
+      spot[1 - doorSide] -= Math.sign(spot[1 - doorSide] || 1) * 0.3 * Math.min(slot, 4);
+      return spot;
+    };
     const order = ends.map((end, k) => [Math.round(lengthOf(courtWay(lane(0), end, doorSide)) * 1e6), k]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     const doors = new Array(ends.length);
     order.forEach(([, k], rank) => { doors[k] = lane(spread(ends.length - 1 - rank, ends.length, Math.min(0.28, 0.56 / ends.length))); });
@@ -863,7 +996,7 @@ function defenderCast(board, index, G, unit, eventId, count, versus) {
 
   // Whoever goes out through the gate forms up in the court behind it. (The barracks door may be at the far
   // end of the court, and there are 0.6 s to be out and in place.)
-  const musterOf = (k) => [G.inside[0] + spread(k, count, Math.min(0.3, 0.9 / count)), G.inside[1]];
+  const musterOf = (k) => [G.inside[0] + spread(k, count, Math.min(0.3, 0.9 / count)) + side * 0.15, G.inside[1] - Math.min(0.5, 0.6 * back)];
 
   if (unit === "king") { fixed(G.king, -1); return cast; }
   if (unit === "portcullis") { fixed(G.gateFace, -1); return cast; }
@@ -881,12 +1014,12 @@ function defenderCast(board, index, G, unit, eventId, count, versus) {
   if (unit === "patrol" || unit === "sortie") {
     const meet = meetAt(1 - REACH);
     cast.threat = meet;
-    const way = cutShort(around(G, G.bridge, pushOut(meet, G.foot + 0.5)), STANDOFF);
+    const way = cutShort(around(G, G.bridge, pushOut(meet, G.foot + 0.5)), STANDOFF + back);
     const end = way[way.length - 1], before = way[way.length - 2];
     const dl = Math.hypot(end[0] - before[0], end[1] - before[1]) || 1;
     const nx = -(end[1] - before[1]) / dl, ny = (end[0] - before[0]) / dl;
     for (let k = 0; k < count; k++) {
-      const off = spread(k, count, 0.75);
+      const off = spread(k, count, 0.75) + side * 0.375;
       const mine = pushOut([end[0] + nx * off, end[1] + ny * off], G.foot + 0.4);
       post([musterOf(k), ...out, ...around(G, G.bridge, mine).slice(1)], facing(mine, meet), { moving: "ride" });
     }
@@ -912,7 +1045,8 @@ function defenderCast(board, index, G, unit, eventId, count, versus) {
     // on the side away from the walls; either side when it makes no difference
     const farther = Math.max(Math.abs(there[0] + nx), Math.abs(there[1] + ny)) - Math.max(Math.abs(there[0] - nx), Math.abs(there[1] - ny));
     const side = Math.abs(farther) < 0.05 ? (rand(seed, 2) < 0.5 ? 1 : -1) : farther > 0 ? 1 : -1;
-    let beside = pushOut([there[0] + nx * side, there[1] + ny * side], G.foot + 0.6);
+    const out1 = side + (side >= 0 ? 1 : -1) * back;
+    let beside = pushOut([there[0] + nx * out1, there[1] + ny * out1], G.foot + 0.6);
     // not where the visitor is met either
     const gap = Math.hypot(beside[0] - meet[0], beside[1] - meet[1]);
     if (gap < 1.1) beside = pushOut(gap > 1e-6 ? [meet[0] + ((beside[0] - meet[0]) / gap) * 1.1, meet[1] + ((beside[1] - meet[1]) / gap) * 1.1] : [meet[0] + 1.1, meet[1]], G.foot + 0.6);
@@ -926,7 +1060,7 @@ function defenderCast(board, index, G, unit, eventId, count, versus) {
     const spots = [[-0.5, 0.7], [0.5, 0.7], [0, 0.35], [-1, 1], [1, 1], [-1.5, 0.6], [1.5, 0.6], [0, 1.4]];
     for (let k = 0; k < count; k++) {
       const s = spots[k % spots.length];
-      const mine = [G.bridge[0] + s[0], G.bridge[1] + s[1]];
+      const mine = [G.bridge[0] + s[0] + side * 0.25, G.bridge[1] + s[1] + back];
       post([musterOf(k), ...out, mine], facing(mine, [mine[0], mine[1] + 1]), { resting: "stand" });
     }
     inFile(0.5);
@@ -936,8 +1070,9 @@ function defenderCast(board, index, G, unit, eventId, count, versus) {
   if (unit === "barricade") {
     // an arc before the end of the bridge
     for (let k = 0; k < count; k++) {
-      const turn = count > 1 ? spread(k, count, Math.min(1.92 / (count - 1), 1.25)) : 0;
-      const mine = [G.bridge[0] + 1.9 * Math.sin(turn), G.bridge[1] + 1.9 * Math.cos(turn)];
+      const step = count > 1 ? Math.min(1.92 / (count - 1), 1.25) : 0.6;
+      const turn = (count > 1 ? spread(k, count, step) : 0) + side * step * 0.5, r = 1.9 + back;
+      const mine = [G.bridge[0] + r * Math.sin(turn), G.bridge[1] + r * Math.cos(turn)];
       post([musterOf(k), ...out, mine], facing(mine, [mine[0], mine[1] + 1]), { resting: "stand" });
     }
     inFile(0.5);
@@ -950,7 +1085,8 @@ function defenderCast(board, index, G, unit, eventId, count, versus) {
     const ends = [];
     for (let k = 0; k < count; k++) {
       const s = spots[k % spots.length];
-      ends.push([G.gate[0] + s[0], G.gate[1] + s[1] - 0.35 * Math.floor(k / spots.length)]);
+      // (another squad there already: a row further back, no further than the keep allows)
+      ends.push([G.gate[0] + s[0] + side * 0.16, G.gate[1] + s[1] - 0.35 * Math.floor(k / spots.length) - 0.35 * Math.min(slot, 2)]);
     }
     fromBarracks(ends, (k) => facing(ends[k], G.gate));
     inFile(0.4);
@@ -969,7 +1105,14 @@ function defenderCast(board, index, G, unit, eventId, count, versus) {
     const along = section.face === "sw" ? 0 : 1, sec = section.sec;
     const near = G.walk[section.face].filter((s) => section.face !== "sw" || s[0] * sec >= 0)
       .map((s, k) => [Math.abs(s[along] - sec), k, s]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((e) => e[2]);
-    const spots = near.length > 0 ? near : G.walk[section.face];
+    const spots = (near.length > 0 ? near : G.walk[section.face]).map((s) => {
+      // another squad up there already: between the spots, on the side away from the gatehouse
+      if (slot === 0) return s;
+      const moved = [s[0], s[1], s[2]], lim = G.wall - 0.9;
+      moved[along] = Math.max(-lim, Math.min(lim, s[along] + slotAlong * 1.5 * (s[along] > 0 ? -1 : 1)));
+      moved[1 - along] -= Math.min(0.55, slotDeep); // and a step back on the wall-walk
+      return moved;
+    });
     const places = spots.slice(0, count);
     for (let k = spots.length; k < count; k++) {
       // half way between two that are taken, then beyond the last
@@ -991,14 +1134,22 @@ function defenderCast(board, index, G, unit, eventId, count, versus) {
       face = given[1] >= given[0] ? "sw" : "se";
       sec = face === "sw" ? given[0] : given[1];
     }
-    const walk = G.walk[face][0], depth = (face === "sw" ? walk[1] : walk[0]) - 0.2, lim = G.wall - 1;
-    let first = fit(sec - spread(count - 1, count, 0.55), count, 0.55, -lim, lim);
-    if (face === "sw" && first < 1.2 && first + (count - 1) * 0.55 > -1.2) {
+    // (another squad up there already: half a place along and a step back on the wall-walk, which is
+    // all the room there is between the gatehouse and the corner tower)
+    const walk = G.walk[face][0], depth = (face === "sw" ? walk[1] : walk[0]) - 0.2;
+    const half = slotAlong, inner = depth - Math.min(0.55, slotDeep);
+    // Clear of the corner: never as far along as the masons of the other face may stand back, so the
+    // two faces' masons do not meet there. Closer together when that leaves too little room.
+    const corner = depth - 0.55 - 0.4, low = face === "sw" ? 1.2 : -corner;
+    let gap = 0.55;
+    if (count > 1) gap = Math.max(0.3, Math.min(0.55, (corner - low - Math.abs(half)) / (count - 1)));
+    let first = fit(sec - spread(count - 1, count, gap), count, gap, -corner + Math.abs(half), corner - Math.abs(half));
+    if (face === "sw" && first < 1.2 && first + (count - 1) * gap > -1.2) {
       // not on top of the gatehouse
-      first = sec >= 0 ? 1.2 : -1.2 - (count - 1) * 0.55;
+      first = sec >= 0 ? 1.2 : -1.2 - (count - 1) * gap;
     }
     const places = [];
-    for (let k = 0; k < count; k++) places.push([...onFace(face, first + k * 0.55, depth), walk[2]]);
+    for (let k = 0; k < count; k++) places.push([...onFace(face, first + k * gap + (first >= 0 ? -half : half), inner), walk[2]]);
     fromBarracks(places.map((mine) => onFace(face, under(mine[face === "sw" ? 0 : 1]), inward)), face === "sw" ? -1 : 1, places);
     inFile(0.4);
     return cast;
@@ -1006,11 +1157,13 @@ function defenderCast(board, index, G, unit, eventId, count, versus) {
 
   // shields: in the court under the arrows, in a row along the nearest wall
   const fall = underArrows(G, section), row = 1 - wallSide(fall);
-  const first = fit(fall[row] - spread(count - 1, count, 0.6), count, 0.6, -2.2, 2.2);
+  // (another squad already there: half a place along and a step nearer the wall)
+  const first = fit(fall[row] - spread(count - 1, count, 0.6), count, 0.6, -2.2, 2.2) + slotAlong;
   const ends = [];
   for (let k = 0; k < count; k++) {
     const mine = [fall[0], fall[1]];
     mine[row] = first + k * 0.6;
+    mine[1 - row] += (fall[1 - row] >= 0 ? 1 : -1) * Math.min(0.5, slotDeep * 0.7);
     ends.push(mine);
   }
   fromBarracks(ends, section.face === "sw" ? -1 : 1);
@@ -1044,16 +1197,19 @@ let _bx = 0, _by = 0, _bhx = 0, _bhy = 0, _bd = 0, _bv = 0;
  * _bhx, _bhy, screen pixels covered _bd and whether it moves (_bv: 1 on, -1
  * back, 0 standing). A formation's bodies hang on their leader: leadL tiles
  * along the route, moving leadV, having covered leadD pixels and standing at
- * pixel leadW of the route; `wheel` swings riders out of the line (-1..1).
+ * pixel leadW of the route. (Knights on their wheel: see wheelAt.)
  */
-function lane(cast, m, a, leadL, leadV, leadD, leadW, wheel, wheeling) {
+function lane(cast, m, a, leadL, leadV, leadD, leadW) {
   if (cast.loose) {
     run(m, a);
     const v = _v, l = _l;
     at(m.tr, l);
     _bx = _x; _by = _y; _bhx = _hx; _bhy = _hy; _bd = covered(m); _bv = v;
     // a runner who shares the loop with another keeps to the inside of it
-    if (m.lat !== 0) { const side = m.lat * smooth((l - m.latFrom) / 2); _bx -= _hy * side; _by += _hx * side; }
+    if (m.lat !== 0) {
+      const side = m.lat * smooth((l - m.latFrom) / 2) * (m.latTo > 0 ? 1 - smooth((l - m.latTo + 2) / 2) : 1);
+      _bx -= _hy * side; _by += _hx * side;
+    }
     if (m.aside !== 0) {
       const side = m.aside * (1 - smooth(l / 2));
       keepIn(cast.G, _bx - _hy * side, _by + _hx * side);
@@ -1063,7 +1219,7 @@ function lane(cast, m, a, leadL, leadV, leadD, leadW, wheel, wheeling) {
   }
   const tr = m.tr, zone = cast.zone;
   // w: 0 on the march, 1 in place at the end; in between the file closes up and takes its places
-  const w = zone > 0 ? smooth((leadL - (tr.len - zone)) / zone) : 1;
+  const w = zone > 0 ? smooth((leadL - (tr.len - zone)) / (zone - cast.closeBy)) : 1;
   let l = leadL - m.lag * (1 - w);
   if (l < 0) l = 0;
   at(tr, l);
@@ -1071,17 +1227,9 @@ function lane(cast, m, a, leadL, leadV, leadD, leadW, wheel, wheeling) {
   if (_bd < 0) _bd = 0;
   _bv = l > 0 || m.lag === 0 ? leadV : 0;
   _bhx = _hx; _bhy = _hy;
-  if (m.lat === 0 && m.ex === 0 && m.ey === 0 && wheel === 0) { _bx = _x; _by = _y; return; }
+  if (m.lat === 0 && m.ex === 0 && m.ey === 0) { _bx = _x; _by = _y; return; }
   // the formation opens up once it is out of its site
-  const side = m.lat * (0.5 + 0.5 * smooth(l / 2)) * (1 - w) + m.bulge * wheel;
-  if (wheeling) {
-    // away from the gate and back at it in a loop of their own, straight out from the gate whatever the way there was
-    const e = cast.end, off = tr.len - l;
-    _bhx = e[2]; _bhy = e[3];
-    _bx = e[0] - e[2] * off - e[3] * side + m.ex * w;
-    _by = e[1] - e[3] * off + e[2] * side + m.ey * w;
-    return;
-  }
+  const side = m.lat * (0.5 + 0.5 * smooth(l / 2)) * (1 - w);
   const x = _x - _hy * side + m.ex * w, y = _y + _hx * side + m.ey * w;
   // (a way may run along the very edge of the territory; whoever marches beside it stays inside too)
   keepIn(cast.G, x, y);
@@ -1101,7 +1249,8 @@ function visitorBodies(cast, actor, t, bodies, shots) {
 
   // the formation's leader, once for all its bodies
   const lead = cast.lead;
-  let leadL = 0, leadV = 0, leadD = 0, leadW = 0, wheel = 0, wheeling = false, turnL = 0, turnD = 0, turnW = 0;
+  let leadL = 0, leadV = 0, leadD = 0, leadW = 0, wheeling = false, turnL = 0, turnD = 0, turnW = 0;
+  let wheelQ = 0, wheelSize = 1, wheelBefore = 0;
   if (lead) {
     if (leaving) { run(lead, turned); turnL = _l; at(lead.tr, _l); turnW = _w; turnD = covered(lead); }
     run(lead, a);
@@ -1110,27 +1259,31 @@ function visitorBodies(cast, actor, t, bodies, shots) {
     leadW = _w; leadD = covered(lead);
     if (unit === "knights") {
       if (strike) {
-        // at the gate for a moment, away in a loop, and at it again
-        const q = p <= 0.12 ? 0 : (p - 0.12) / 0.88;
-        leadL = lead.tr.len - cast.away * Math.sin(Math.PI * q) ** 2;
-        leadV = q <= 0 ? 0 : q < 0.5 ? -1 : 1;
-        at(lead.tr, leadL);
-        leadW = _w;
-        leadD += knightStrikePx(cast, q, lead.tr.slen - _w);
-        wheel = Math.sin(TAU * q);
+        // at the gate for a moment, away in a loop, and at it again: as big a loop as the time allows
+        const u = p <= 0.12 ? 0 : (p - 0.12) / 0.88;
+        wheelQ = knightTurn(u);
+        wheelSize = Math.min(1, (0.88 * (Number.isFinite(actor.dur) && actor.dur > 0 ? actor.dur : TAIL_S)) / KNIGHT_STRIKE_LOOP_S);
+        wheelBefore = 1;
+        leadV = u <= 0 ? 0 : wheelQ < 0.5 ? -1 : 1;
         wheeling = true;
       } else if (a > KNIGHT_HOME) {
-        wheel = Math.sin(TAU * ((a - KNIGHT_HOME) / (1 - KNIGHT_HOME)));
+        wheelQ = knightTurn((a - KNIGHT_HOME) / (1 - KNIGHT_HOME));
+        wheelSize = 1;
+        wheelBefore = 0;
+        leadV = wheelQ < 0.5 ? -1 : 1;
         wheeling = true;
       }
     }
   }
 
+  // a ram with another on the road: how far beside the way in it comes up, in tiles
+  const fan = unit === "ram" && Number.isInteger(actor.slot) && actor.slot > 0 ? Math.min(actor.slot, 3) * RAM_FAN : 0;
+
   for (let k = 0; k < n; k++) {
     const m = ms[k];
 
     if (enter) {
-      lane(cast, m, 1, leadL, 0, leadD, leadW, 0, false);
+      lane(cast, m, 1, leadL, 0, leadD, leadW);
       const before = _bd;
       if (!m.enter) enterTrack(cast, m, k, _bx, _by);
       const tr = m.enter;
@@ -1155,14 +1308,30 @@ function visitorBodies(cast, actor, t, bodies, shots) {
     }
 
     let turnedAt = 0;
-    if (leaving) { lane(cast, m, turned, turnL, 0, turnD, turnW, 0, false); turnedAt = _bd; }
-    lane(cast, m, a, leadL, leadV, leadD, leadW, wheel, wheeling);
+    if (leaving) { lane(cast, m, turned, turnL, 0, turnD, turnW); turnedAt = _bd; }
+    lane(cast, m, a, leadL, leadV, leadD, leadW);
     let x = _bx, y = _by;
-    const hx = _bhx, hy = _bhy;
+    let hx = _bhx, hy = _bhy;
     const toCastle = (G.cx - x) - (G.cy - y) >= 0 ? 1 : -1;
     let moving = _bv !== 0 && phase !== "wait";
-    const back = leaving || _bv < 0;
+    let back = leaving || _bv < 0;
     let walkT = (leaving ? 2 * turnedAt - _bd : _bd) / stride;
+    if (wheeling) {
+      // round his own loop, facing the way he goes: a turn, not a reverse
+      const cum = cast.loops[k];
+      wheelAt(cast, m, wheelQ, wheelSize);
+      x = _x; y = _y; hx = _hx; hy = _hy;
+      moving = leadV !== 0;
+      back = false;
+      walkT = (lead.D[lead.D.length - 1] + (wheelBefore ? cum[LOOP_STEPS] : 0) + loopPx(cum, wheelQ, wheelSize)) / stride;
+    }
+    if (fan !== 0) {
+      // a second ram on the road at once comes up beside the first at the gate, not into it
+      // (actor.slot): over its last tiles it bears off to the side away from the castle
+      const side = fan * smooth((leadL - (cast.lead.tr.len - 8)) / 5);
+      keepIn(G, x + cast.endN[0] * side, y + cast.endN[1] * side);
+      x = _x; y = _y;
+    }
     let dir = moving ? lookOf(back ? -hx : hx, back ? -hy : hy, toCastle) : toCastle;
     let pose = cast.pose, act = 0;
 
@@ -1175,8 +1344,8 @@ function visitorBodies(cast, actor, t, bodies, shots) {
         x += hx * surge; y += hy * surge;
         act = (p * 2 + m.phi) % 1;
       } else if (unit === "ram") {
-        // onto the bridge, then back and forth against the gate
-        const ox = G.ramSpot[0] + G.cx - x, oy = G.ramSpot[1] + G.cy - y;
+        // onto the bridge, then back and forth against the gate (one beside another swings where it is)
+        const ox = fan !== 0 ? 0 : G.ramSpot[0] + G.cx - x, oy = fan !== 0 ? 0 : G.ramSpot[1] + G.cy - y;
         const on = p < 0.2 ? smooth(p / 0.2) : 1;
         const swing = p < 0.2 ? 0 : 2.5 * ((p - 0.2) / 0.8);
         const q = on - 0.3 * Math.sin(Math.PI * swing) ** 2;
@@ -1215,27 +1384,31 @@ function visitorBodies(cast, actor, t, bodies, shots) {
 
     // ---- what is in the air
     if (unit === "archers" && (strike || a >= ARCHER_STOP)) {
-      let volley = -1, sp = 0;
+      const hit = underArrows(G, cast.section);
+      const arrow = (volley, sp) => {
+        const hx2 = G.cx + hit[0] + (rand(m.seed, 40 + volley) - 0.5) * 1.2, hy2 = G.cy + hit[1] + (rand(m.seed, 70 + volley) - 0.5) * 1.2;
+        shots.push({ kind: "arrow", from: { x, y, z: 20 }, to: { x: hx2, y: hy2, z: 0 }, p: clamp01(sp), rise: ARROW_RISE, len: ARROW_LEN });
+      };
       if (strike) {
-        const first = 0.05 * k, every = 0.42, flight = 0.34;
-        if (p >= first) {
-          const nth = Math.floor((p - first) / every);
-          sp = (p - first - nth * every) / flight;
-          volley = 100 + nth;
-          made.act = (p - first - nth * every) / every;
+        // on in their own time, a volley every ARROW_EVERY_S, as long as it lands before they go
+        const dur = Number.isFinite(actor.dur) && actor.dur > 0 ? actor.dur : TAIL_S;
+        const every = ARROW_EVERY_S / dur, flight = ARROW_FLIGHT_S / dur, first = 0.05 * k;
+        if (p >= first) made.act = ((p - first) % every) / every;
+        for (let nth = 0; first + nth * every <= p; nth++) {
+          const loose = first + nth * every;
+          if (loose + flight > 1 + 1e-9) break;
+          if (p < loose + flight) arrow(100 + nth, (p - loose) / flight);
         }
       } else {
-        // the last volley lands with the blow; the ones before it a breath apart
+        // the last volley lands with the blow, the one before it a breath earlier: both in the air at once
         const land = 1 - 0.012 * k;
         const nth = Math.max(0, Math.ceil((land - ARROW_FLIGHT - a) / ARROW_EVERY - 1e-9));
-        const loose = land - ARROW_FLIGHT - nth * ARROW_EVERY;
-        made.act = clamp01((a - loose) / ARROW_EVERY);
-        if (a >= loose && loose >= ARCHER_STOP + 0.015) { volley = nth; sp = (a - loose) / ARROW_FLIGHT; }
-      }
-      if (volley >= 0 && sp < 1) {
-        const hit = underArrows(G, cast.section);
-        const hx2 = G.cx + hit[0] + (rand(m.seed, 40 + volley) - 0.5) * 1.2, hy2 = G.cy + hit[1] + (rand(m.seed, 70 + volley) - 0.5) * 1.2;
-        shots.push({ kind: "arrow", from: { x, y, z: 20 }, to: { x: hx2, y: hy2, z: 0 }, p: clamp01(sp), rise: ARROW_RISE });
+        made.act = clamp01((a - (land - ARROW_FLIGHT - nth * ARROW_EVERY)) / ARROW_EVERY);
+        for (let v = 0; ; v++) {
+          const loose = land - ARROW_FLIGHT - v * ARROW_EVERY;
+          if (loose < ARCHER_STOP + 0.01) break;
+          if (a >= loose && a < loose + ARROW_FLIGHT) arrow(v, (a - loose) / ARROW_FLIGHT);
+        }
       }
     } else if (unit === "catapult" && (strike || a >= CATAPULT_STOP)) {
       const loose = 1 - BOULDER_FLIGHT;
@@ -1254,12 +1427,35 @@ function visitorBodies(cast, actor, t, bodies, shots) {
   }
 }
 
-/** Screen pixels a knight has covered q of the way through his wheel on "strike"; he is `off` pixels from the gate. */
-function knightStrikePx(cast, q, off) {
-  if (q <= 0) return 0;
-  if (q <= 0.5) return off;
-  const lead = cast.lead, far = lead.tr.slen - lead.S[3];
-  return 2 * far - off;
+/**
+ * When each defender who goes out to meet a visitor leaves the gate court and how long his way takes,
+ * as seconds before the visitor is due at the gate (actor.due counts them down): leave[k], ride[k].
+ * One pace for the squad, so nobody catches up with the one ahead: theirs (MEET_PACE), or as much
+ * faster as it takes to be in place by the time the visitor is. In place `ready` s before it (the
+ * lone scout 1 s, the rest 0.6 s, less when time is short), one after another through the gate. They
+ * appeared `since` s before the visitor is due, so nobody is anywhere but in the court when he appears.
+ */
+function meetPlan(cast, actor, pace) {
+  const since = actor.due + (actor.phase === "out" ? actor.p * actor.dur : DEFENDER_OUT_S + actor.p * actor.dur);
+  const key = Math.round(since * 1e6);
+  if (cast.plan && cast.plan.key === key) return cast.plan;
+  const ms = cast.members, n = ms.length;
+  // the gap in the file: half a tile at their own pace
+  const gapOf = (m) => (m.rank * m.gapTiles * (m.tr.slen / (m.tr.len || 1))) / pace;
+  // (when time is short the moment to spare goes first)
+  let need = 0;
+  for (const m of ms) if (m.tr) need = Math.max(need, m.tr.slen / pace + Math.min(gapOf(m), 0.3 * since));
+  const ready = Math.max(0, Math.min(cast.unit === "lone_scout" ? 1 : 0.6, since - need));
+  let v = pace;
+  for (const m of ms) if (m.tr) v = Math.max(v, m.tr.slen / Math.max(1e-3, since - ready - Math.min(gapOf(m), 0.3 * since)));
+  const ride = ms.map((m) => (m.tr ? m.tr.slen / v : 0));
+  // the first to leave goes as late as he can; each after him a gap later
+  let first = 0;
+  ms.forEach((m, k) => { if (m.tr) first = Math.max(first, ready + ride[k] + Math.min(gapOf(m), 0.3 * since)); });
+  first = Math.min(first, since);
+  const leave = ms.map((m) => (m.tr ? first - Math.min(gapOf(m), 0.3 * since) : 0));
+  cast.plan = { key, leave, ride };
+  return cast.plan;
 }
 
 function defenderBodies(cast, actor, t, bodies, shots) {
@@ -1269,6 +1465,10 @@ function defenderBodies(cast, actor, t, bodies, shots) {
   let g = clamp01(actor.along / REACH);
   // too late (a hold where they appear): they come out while the blow lands
   if (holding && g < p) g = p;
+  // those who go out to meet the visitor keep a pace of their own when the schedule says how long they have
+  const pace = (MEET_PACE[unit] || 0) * stride;
+  const timed = pace > 0 && Number.isFinite(actor.dur) && actor.dur > 0 && Number.isFinite(actor.due)
+    && (phase !== "hold" || actor.along >= REACH - 1e-9);
 
   for (let k = 0; k < ms.length; k++) {
     const m = ms[k];
@@ -1278,7 +1478,22 @@ function defenderBodies(cast, actor, t, bodies, shots) {
       continue;
     }
     const tr = m.tr;
-    const gk = clamp01((g - m.delay) / m.span);
+    let gk = clamp01((g - m.delay) / m.span);
+    if (timed) {
+      if (back) {
+        // back from where they got to (all the way, after a hold; part of it, cut short by the blow)
+        const from = p < 1 ? actor.along / (1 - p) / REACH : 1;
+        if (from < 1 - 1e-6) gk = clamp01(g / from);
+      } else {
+        // Out and in place by a clock of their own: see meetPlan. Until it is time they are inside
+        // (the barracks, the gatehouse) and not on the board; then they come out one after another,
+        // whoever has furthest to go first.
+        const plan = meetPlan(cast, actor, pace);
+        const leave = plan.leave[k], ride = plan.ride[k];
+        if (actor.due > leave) continue;
+        gk = ride > 0 ? clamp01((leave - actor.due) / ride) : 1;
+      }
+    }
     at(tr, gk * tr.len);
     const there = gk >= 1, moving = gk > 0 && !there;
     let x = _x, y = _y, dir = m.face, pose, act = 0;
@@ -1295,14 +1510,17 @@ function defenderBodies(cast, actor, t, bodies, shots) {
       }
     }
     if (cast.shoots && there && holding) {
-      // volleys through the hold, each archer in his own time
-      const cycle = (p * 4 + m.phi) % 1;
+      // volleys through the hold, each archer in his own time: one every WALL_EVERY_S, in the air for
+      // WALL_FLIGHT_S (by the hold's own length when the schedule gives it, else four to a hold)
+      const timedHold = Number.isFinite(actor.dur) && actor.dur > 0;
+      const u = timedHold ? (p * actor.dur) / WALL_EVERY_S + m.phi : p * 4 + m.phi;
+      const cycle = u % 1, inAir = timedHold ? WALL_FLIGHT_S / WALL_EVERY_S : 0.5;
       act = cycle;
-      if (cycle < 0.5 && p * 4 + m.phi >= 1) {
-        const volley = Math.floor(p * 4 + m.phi);
+      if (cycle < inAir && u >= 1) {
+        const volley = Math.floor(u);
         const aim = cast.threat;
         const tx = G.cx + aim[0] + (rand(m.seed, 20 + volley) - 0.5) * 0.6, ty = G.cy + aim[1] + (rand(m.seed, 50 + volley) - 0.5) * 0.6;
-        shots.push({ kind: "arrow", from: { x, y, z: _z + 20 }, to: { x: tx, y: ty, z: 8 }, p: cycle / 0.5, rise: ARROW_RISE * 0.6 });
+        shots.push({ kind: "arrow", from: { x, y, z: _z + 20 }, to: { x: tx, y: ty, z: 8 }, p: cycle / inAir, rise: ARROW_RISE * 0.6, len: ARROW_LEN });
       }
     }
     bodies.push(body(cast.keys[k], unit, x, y, _z, dir, walkT, false, pose, act));

@@ -38,8 +38,8 @@
 // throwing arm and stone, torches, pennants, the villager's hat and basket,
 // spyglass, and of the impostor the halberd's head, the shield and the blade
 // (his cowl and his shaft turn pink with him, so that he is not the faintest
-// pink on the board). So a called-out festival is pink people under green
-// flags, and reads as a false alarm. Defenders and the king ignore `flagged`:
+// pink on the board). So a called-out festival is pink people under a
+// green pennant to every three of them, and reads as a false alarm. Defenders and the king ignore `flagged`:
 // the garrison is never pink.
 //
 // Shading is a checker of colour and black that is fixed to the sprite, not
@@ -753,7 +753,7 @@ function drawCrowd(b, pose, f, kind) {
   const walk = pose === 'walk', act = pose === 'act';
   // at work the swarm WAVES its torches: each man sweeps his torch arm four pixels to either side of where
   // he carries it, the stick tilting with the hand and the flame trailing behind the sweep; the three are
-  // a frame apart. The festival sways its pennants gently, two pixels.
+  // a frame apart. The festival sways its one pennant (and its tankard) gently, two pixels.
   const wild = act && kind === 'swarm';
   KNOT.forEach(([x, gy, off], i) => {
     const k = (f + i) & 3;
@@ -772,14 +772,21 @@ function drawCrowd(b, pose, f, kind) {
           b2.poly([[tx - 1.5, hy - 9], [tx + (wild ? (vel ? -4 * vel : Math.sign(sway)) + 0.5 : (lick ? -2 : 3) - sway), hy - 14], [tx + 2.5, hy - 9]], FLAME, 2);
           b2.rect(tx, hy - 8, 2, 3, WHITE, 3);
           b2.commit({ rim: true });
-        } else {
-          // a pennant on a pole, trailing behind
-          const top = hy - 14 + (i === 2 ? 1 : 0), wave = (f + i) & 1 ? 1 : -1;
+        } else if (i === 2) {
+          // One pennant to the knot of three, on a pole, trailing behind: the man in front carries it.
+          // (One to every man was a green thicket over the gate that hid the pink of a crowd the
+          // lookout had called out.)
+          const top = hy - 13, wave = (f + i) & 1 ? 1 : -1;
           b2.bar(hx, hy + 1, hx + sway, top, WOOD, 2, 2);
           b2.commit({ rim: true });
           b2.poly([[hx + sway - 1, top], [hx + sway - 1, top + 6], [hx + sway - 10, top + 3 + wave]], CLOTH, 2);
           b2.commit({ rim: true });
+        } else if (i === 1) {
+          // a tankard raised: something small in the hand, wood, below the heads
+          b2.rect(hx - 1, hy - 3, 3, 4, WOOD, 2);
+          b2.commit({ rim: true });
         }
+        // (the third carries nothing: his hand is up, waving)
       },
     });
   });
@@ -2151,39 +2158,88 @@ export function present(ctx, width, height) {
   const px = new Uint32Array(im.data.buffer, im.data.byteOffset, width * height);
   if (!LITTLE) { presentBytes(im.data, width, height); ctx.putImageData(im, 0, 0); return; }
   const lut = LUT, thr = THRESH, out = OUT, shift = SHIFT, black = P_BLACK;
-  // A stage is flat tones: the colour of a pixel is nearly always the colour
-  // of the last one that was not black, so its family is only looked up when
-  // the colour changes. val is what is compared with the pattern (the sum of
-  // the channels for a grey, the brightest channel for a colour), base the
+  // A stage is flat tones over a great deal of black: black is passed over,
+  // and the colour of any other pixel is nearly always that of the last one
+  // that was not black, so its family is only looked up when the colour
+  // changes. val is what is compared with the pattern (the sum of the
+  // channels for a grey, the brightest channel for a colour), base the
   // family's row of thresholds, col what is written where the pattern is on.
-  let last = black, val = 0, base = 0, col = black;
-  const look = (v) => {
-    last = v;
-    const r = v & 255, g = (v >>> 8) & 255, b = (v >>> 16) & 255;
-    let fam = lut[((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2)];
-    if (fam === 1 && r <= 24) fam = 0; // the kit only calls a tone pink above r = 24; below that it is a grey
-    val = fam === 0 ? r + g + b : (v >>> shift[fam]) & 255;
-    base = fam << 4;
-    col = out[fam];
-  };
+  // The lookup is written out in full at each of the four pixels of a cell
+  // of the pattern, with everything in locals of this function: with the
+  // lookup in a closure the pass took half as long again.
+  let last = black, val = 0, base = 0, col = black, v = 0;
   const w4 = width & ~3;
   for (let y = 0; y < height; y++) {
     const row = (y & 3) << 2;
-    let q = y * width, x = 0, v = 0;
-    // four pixels at a time: one cell of the pattern across
+    let q = y * width, x = 0;
     for (; x < w4; x += 4, q += 4) {
       v = px[q];
-      if (v !== black) { if (v !== last) look(v); px[q] = val > thr[base | row] ? col : black; }
+      if (v !== black) {
+        if (v !== last) {
+          last = v;
+          const r = v & 255, g = (v >>> 8) & 255, b = (v >>> 16) & 255;
+          let fam = lut[((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2)];
+          if (fam === 1 && r <= 24) fam = 0;
+          val = fam === 0 ? r + g + b : (v >>> shift[fam]) & 255;
+          base = fam << 4;
+          col = out[fam];
+        }
+        px[q] = val > thr[base | row] ? col : black;
+      }
       v = px[q + 1];
-      if (v !== black) { if (v !== last) look(v); px[q + 1] = val > thr[base | row | 1] ? col : black; }
+      if (v !== black) {
+        if (v !== last) {
+          last = v;
+          const r = v & 255, g = (v >>> 8) & 255, b = (v >>> 16) & 255;
+          let fam = lut[((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2)];
+          if (fam === 1 && r <= 24) fam = 0;
+          val = fam === 0 ? r + g + b : (v >>> shift[fam]) & 255;
+          base = fam << 4;
+          col = out[fam];
+        }
+        px[q + 1] = val > thr[base | row | 1] ? col : black;
+      }
       v = px[q + 2];
-      if (v !== black) { if (v !== last) look(v); px[q + 2] = val > thr[base | row | 2] ? col : black; }
+      if (v !== black) {
+        if (v !== last) {
+          last = v;
+          const r = v & 255, g = (v >>> 8) & 255, b = (v >>> 16) & 255;
+          let fam = lut[((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2)];
+          if (fam === 1 && r <= 24) fam = 0;
+          val = fam === 0 ? r + g + b : (v >>> shift[fam]) & 255;
+          base = fam << 4;
+          col = out[fam];
+        }
+        px[q + 2] = val > thr[base | row | 2] ? col : black;
+      }
       v = px[q + 3];
-      if (v !== black) { if (v !== last) look(v); px[q + 3] = val > thr[base | row | 3] ? col : black; }
+      if (v !== black) {
+        if (v !== last) {
+          last = v;
+          const r = v & 255, g = (v >>> 8) & 255, b = (v >>> 16) & 255;
+          let fam = lut[((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2)];
+          if (fam === 1 && r <= 24) fam = 0;
+          val = fam === 0 ? r + g + b : (v >>> shift[fam]) & 255;
+          base = fam << 4;
+          col = out[fam];
+        }
+        px[q + 3] = val > thr[base | row | 3] ? col : black;
+      }
     }
     for (; x < width; x++, q++) {
       v = px[q];
-      if (v !== black) { if (v !== last) look(v); px[q] = val > thr[base | row | (x & 3)] ? col : black; }
+      if (v !== black) {
+        if (v !== last) {
+          last = v;
+          const r = v & 255, g = (v >>> 8) & 255, b = (v >>> 16) & 255;
+          let fam = lut[((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2)];
+          if (fam === 1 && r <= 24) fam = 0;
+          val = fam === 0 ? r + g + b : (v >>> shift[fam]) & 255;
+          base = fam << 4;
+          col = out[fam];
+        }
+        px[q] = val > thr[base | row | (x & 3)] ? col : black;
+      }
     }
   }
   ctx.putImageData(im, 0, 0);

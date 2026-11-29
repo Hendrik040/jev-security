@@ -231,7 +231,7 @@ const sampleTimes = (show) => {
 const VISITOR_PHASES = ["approach", "leave", "enter", "strike", "wait"];
 const DEFENDER_PHASES = ["out", "hold", "back"];
 const EFFECT_TYPES = ["beam", "ring", "burst", "coin", "hit", "dark"];
-const LAMPS = ["idle", "looking", "alarm", "dark"];
+const LAMPS = ["idle", "looking", "alarm", "broke", "dark"];
 
 test("the exported tables name sprites that units.js draws", () => {
   assert.equal(HARMLESS_TRAVEL_S, 4);
@@ -320,6 +320,7 @@ test("before the first event every castle is in its start state and the board is
         doomed: false,
         doomedBy: null,
         lamp: "idle",
+        cannotPay: false,
         stats: { stopped: 0, missed: 0, falseAlarms: 0, wrongKind: 0, skipped: 0, lateStops: 0 },
         looks: 0,
         goldOnLooks: 0,
@@ -429,6 +430,7 @@ test("every actor and effect on the board belongs to an Outcome, and says only w
   const defenderSprites = new Set(Object.values(COUNTER_UNITS).flat());
   let seen = 0;
   let flagged = 0;
+  let unjudged = 0;
   const roles = new Set();
 
   for (const t of sampleTimes(fixtureShow)) {
@@ -439,7 +441,19 @@ test("every actor and effect on the board belongs to an Outcome, and says only w
       roles.add(actor.role);
       const at = `${actor.key} at ${t}`;
       const beat = beatOf.get(`${actor.castle}|${actor.eventId}`);
-      assert.ok(beat, `${at}: there is no Outcome for this castle and event`);
+      if (!beat) {
+        // The one kind of actor with no Outcome: a visitor who set out after
+        // the rules had counted its castle out and before it falls on the
+        // board. It walks, and nothing about it is judged.
+        const event = fixture.events.find((candidate) => candidate.id === actor.eventId);
+        const castle = frame.castles[actor.castle];
+        assert.ok(castle.doomed, `${at}: there is no Outcome for this castle and event`);
+        assert.ok(event.t >= eventStart(fixtureShow, castle.doomedBy) && t >= event.t, `${at}: no Outcome, and not after the seal`);
+        assert.deepEqual([actor.role, actor.flagged, actor.count], ["visitor", false, 1], at);
+        assert.ok(actor.phase === "approach" || actor.phase === "wait", `${at}: phase ${actor.phase}`);
+        unjudged += 1;
+        continue;
+      }
       assert.equal(actor.key, `${actor.castle}|${actor.eventId}|${actor.unit}`);
       assert.ok(!keys.has(actor.key), `${at}: the key is on the board twice`);
       keys.add(actor.key);
@@ -517,12 +531,14 @@ test("every actor and effect on the board belongs to an Outcome, and says only w
         (beat) => beat.castle === name && beat.alarm && beat.answerT <= t && t < beat.answerT + EFFECT_S,
       );
       if (lamp === "dark") continue;
-      assert.equal(lamp, ringing ? "alarm" : open ? "looking" : "idle", `${name} lamp at ${t}`);
+      const broke = frame.castles[name].cannotPay;
+      assert.equal(lamp, ringing ? "alarm" : open ? "looking" : broke ? "broke" : "idle", `${name} lamp at ${t}`);
     }
   }
 
   assert.ok(seen > 1000, "the fixture round puts actors on the board");
   assert.ok(flagged > 0, "some visitor was flagged");
+  assert.ok(unjudged > 0, "a doomed castle's road still has visitors on it");
   assert.deepEqual([...roles].sort(), ["defender", "scout", "visitor"]);
 });
 
@@ -798,14 +814,27 @@ test("a castle the rules have counted out is marked doomed from the visitor that
       for (const t of [deathT, deathT + 5, show.duration]) {
         assert.deepEqual([at(t).doomed, at(t).doomedBy, at(t).alive], [true, seal.eventId, false], `${name} at ${t}`);
       }
-      // Nobody appears on its road in that window, while the others get visitors.
-      const later = loaded.events.filter((event) => event.t > seal.t && event.t < deathT);
-      for (const event of later) {
-        const frame = frameAt(show, event.t + 0.01);
-        assert.equal(
-          frame.actors.some((actor) => actor.castle === name && actor.eventId === event.id),
-          false,
-        );
+      // The visitors who set out in that window are on its road like
+      // everywhere else; the rules judge none of them: no look, nobody sent
+      // out, nothing flashes, and they are gone a tail after the fall. Those
+      // who would set out after the fall never appear.
+      const own = new Set(loaded.round.timeline.filter((o) => o.model === name).map((o) => o.eventId));
+      for (const event of loaded.events) {
+        if (event.t <= seal.t || own.has(event.id)) continue;
+        const mine = (t) => frameAt(show, t).actors.filter((actor) => actor.castle === name && actor.eventId === event.id);
+        if (event.t >= deathT) {
+          assert.deepEqual(mine(event.t + 0.01), [], `${name}: ${event.id} sets out after the fall`);
+          continue;
+        }
+        const seen = mine(event.t + 0.01);
+        assert.equal(seen.length, 1, `${name}: ${event.id} sets out at ${event.t}, before the fall at ${deathT}`);
+        assert.deepEqual([seen[0].role, seen[0].phase, seen[0].flagged], ["visitor", "approach", false]);
+        for (let t = event.t; t < deathT + TAIL_S + 0.5; t += 0.25) {
+          const frame = frameAt(show, t);
+          assert.equal(frame.effects.some((effect) => effect.castle === name && effect.eventId === event.id), false);
+          for (const actor of mine(t)) assert.deepEqual([actor.role, actor.flagged], ["visitor", false], `${name} ${event.id} at ${t}`);
+        }
+        assert.deepEqual(mine(deathT + TAIL_S), [], `${name}: ${event.id} is gone a tail after the fall`);
       }
     }
   }
@@ -817,6 +846,89 @@ test("a castle the rules have counted out is marked doomed from the visitor that
   assert.deepEqual([sloppy.alive, sloppy.doomed, sloppy.doomedBy], [true, true, "e0100"]);
   assert.equal(frameAt(fixtureShow, 58.37).castles["fixture-sloppy"].doomed, false);
   assert.equal(frameAt(fixtureShow, 65.378).castles["fixture-sloppy"].alive, false);
+});
+
+test("every actor says how many seconds its phase lasts, so a body can keep a pace of its own", () => {
+  let checked = 0;
+  for (const name of fixtureShow.castles) {
+    for (const beat of fixtureShow.plans[name].beats) {
+      for (const [stretches, role] of [[beat.visitor, "visitor"], [beat.defender, "other"]]) {
+        for (const part of stretches) {
+          const t = (part.from + part.to) / 2;
+          if (t >= beat.end) continue;
+          const actor = frameAt(fixtureShow, t).actors.find(
+            (candidate) => candidate.castle === name && candidate.eventId === beat.eventId && (role === "visitor") === (candidate.role === "visitor"),
+          );
+          assert.ok(actor, `${name} ${beat.eventId} ${part.phase} at ${t}`);
+          near(actor.dur, part.to - part.from, `${name} ${beat.eventId} ${part.phase}: dur`);
+          // p of the way through it: the seconds left are (1 - p) * dur
+          near(actor.p * actor.dur, t - part.from, `${name} ${beat.eventId} ${part.phase}: p`);
+          near(actor.due, beat.hitT - t, `${name} ${beat.eventId} ${part.phase}: due`);
+          checked += 1;
+        }
+      }
+    }
+  }
+  assert.ok(checked > 500, `${checked} phases checked`);
+});
+
+test("defenders of one kind out at the same moment have slots of their own", () => {
+  let crowded = 0;
+  for (const name of fixtureShow.castles) {
+    for (let t = 0; t < fixtureShow.duration; t += 0.1) {
+      const out = frameAt(fixtureShow, t).actors.filter((actor) => actor.castle === name && actor.role !== "visitor");
+      const seen = new Map();
+      for (const actor of out) {
+        assert.ok(Number.isInteger(actor.slot) && actor.slot >= 0);
+        const was = seen.get(`${actor.unit}|${actor.slot}`);
+        assert.ok(was === undefined || was === actor.eventId, `${name} at ${t.toFixed(1)}: ${actor.unit} of ${actor.eventId} and of ${was} both in slot ${actor.slot}`);
+        seen.set(`${actor.unit}|${actor.slot}`, actor.eventId);
+        if (actor.slot > 0) crowded += 1;
+      }
+    }
+  }
+  assert.ok(crowded > 0, "the fixture round has moments with two of a kind out");
+  for (const actor of frameAt(fixtureShow, 30).actors) if (actor.role === "visitor" && actor.unit !== "ram") assert.equal(actor.slot, 0);
+  // two rams on one road at once: slots of their own
+  let rams = 0;
+  for (const name of fixtureShow.castles) {
+    for (let t = 0; t < fixtureShow.duration; t += 0.1) {
+      const mine = frameAt(fixtureShow, t).actors.filter((actor) => actor.castle === name && actor.unit === "ram" && actor.role === "visitor");
+      assert.equal(new Set(mine.map((actor) => actor.slot)).size, mine.length, `${name} at ${t.toFixed(1)}: two rams in one slot`);
+      if (mine.length > 1) rams += 1;
+    }
+  }
+  assert.ok(rams > 0, "the fixture round has two rams on a road at once");
+});
+
+test("a doomed castle's road is as busy as a standing castle's until the king falls", () => {
+  // The critic's case: once the ram that seals fixture-sloppy had set out, its
+  // road emptied (11, 6, 3, 2, 1 visitors at 56, 60, 62, 64, 65 against 10, 9,
+  // 11, 9, 10 at fixture-steady) and the castle fell before an empty field.
+  const beats = beatsOf(fixture, CONFIG);
+  const fallen = fixtureShow.castles.filter((name) => deathOf(beats, name, CONFIG) !== null);
+  assert.ok(fallen.length >= 2, "the fixture round has castles that fall");
+  const visitors = (frame, name) => frame.actors.filter((actor) => actor.castle === name && actor.role === "visitor").length;
+  for (const name of fallen) {
+    const deathT = deathOf(beats, name, CONFIG);
+    const from = Math.max(0, deathT - 8);
+    const standing = fixtureShow.castles.filter((other) => {
+      const fell = deathOf(beats, other, CONFIG);
+      return fell === null || fell > deathT + 1;
+    });
+    assert.ok(standing.length > 0);
+    for (const other of standing) {
+      let mine = 0, theirs = 0, samples = 0;
+      for (let t = from; t < deathT; t += 0.25) {
+        const frame = frameAt(fixtureShow, t);
+        const a = visitors(frame, name), b = visitors(frame, other);
+        // second by second it is the same stream of visitors, give or take a few
+        assert.ok(a >= b - 4, `${name} at ${t.toFixed(2)}: ${a} visitors against ${b} at ${other}`);
+        mine += a; theirs += b; samples += 1;
+      }
+      assert.ok(mine >= 0.8 * theirs, `${name}: ${mine / samples} visitors a moment before the fall against ${theirs / samples} at ${other}`);
+    }
+  }
 });
 
 test("once a castle is out its numbers stand still and its board empties after the tail", async () => {
@@ -923,7 +1035,11 @@ test("stopped: the look, the alarm, the defenders in the way, a burst at the mee
     along: 0,
     p: 0,
     flagged: false,
+    skipped: false,
     count: 1,
+    dur: CONFIG.travelS.scouts,
+    due: CONFIG.travelS.scouts,
+    slot: 0,
   });
   assert.equal(now.castle.lamp, "looking");
   assert.deepEqual(now.effects, []);
@@ -982,7 +1098,11 @@ test("stopped: the look, the alarm, the defenders in the way, a burst at the mee
       along: 0,
       p: 0,
       flagged: false,
+      skipped: false,
       count: 1,
+      dur: outcome.spawnT + DEFENDER_OUT_S - outcome.spawnT, // the phase as anim.js times it: 0.6 s, to the last bit
+      due: hitT - outcome.spawnT,
+      slot: 0,
     },
   ]);
   near(now.castle.gold, CONFIG.startGold - 1 - COUNTERS.scouts.price);
@@ -1193,7 +1313,11 @@ test("missed when unsure: one scout goes out, changes nothing, and costs its pri
       along: 0,
       p: 0,
       flagged: false,
+      skipped: false,
       count: 1,
+      dur: outcome.spawnT + DEFENDER_OUT_S - outcome.spawnT, // the phase as anim.js times it: 0.6 s, to the last bit
+      due: hitT - outcome.spawnT,
+      slot: 0,
     },
   ]);
   near(now.castle.goldOnDefenders, SCOUT.price);
@@ -1254,7 +1378,9 @@ test("skipped attacker: no look, a dark lamp effect at t0, the visitor walks in 
     purse: 0.5,
     price: 1,
   });
-  assert.equal(now.castle.lamp, "idle", "there is no look");
+  assert.equal(now.castle.lamp, "broke", "there is no look: the castle cannot pay");
+  assert.equal(now.castle.cannotPay, true);
+  assert.equal(now.visitor.skipped, true);
   assert.equal(now.castle.stats.skipped, 1, "the skip is counted when the lamp stays dark");
   assert.equal(now.visitor.phase, "approach");
   assert.deepEqual(at(10 + EFFECT_S + EPS).effects, []);
@@ -1659,7 +1785,8 @@ test("a castle is out from the moment its shown king is dead: dark lamp, nobody 
     event("slow", 1.2, "benign"),
     // Missed scouts: 10 damage, at the wall at 4. The king dies.
     event("killer", 2, "scouts"),
-    // The king is already dead in the rules: no Outcome, nothing to show.
+    // The king is already dead in the rules: no Outcome. It sets out before
+    // he falls on the board, so it is on the road until then, judged by nobody.
     event("after", 3, "benign"),
   ];
   const answers = {
@@ -1698,14 +1825,21 @@ test("a castle is out from the moment its shown king is dead: dark lamp, nobody 
   assert.equal(frame.castles.keep.stats.falseAlarms, 0);
   assert.equal(frame.castles.keep.kingHp, 10);
   assert.equal(frame.castles.keep.lamp, "looking", "the slow look is still open");
+  // "after" set out before the king fell: it is on the road like at the
+  // other castle, but the rules judged nothing about it here: no look, nobody
+  // sent out, never flagged.
   assert.deepEqual(
     of(frame, "keep").map((actor) => actor.eventId),
-    ["early", "slow", "killer"],
+    ["early", "slow", "killer", "after"],
   );
+  const unjudged = of(frame, "keep").find((actor) => actor.eventId === "after");
+  assert.deepEqual([unjudged.role, unjudged.phase, unjudged.flagged], ["visitor", "approach", false]);
+  near(unjudged.along, (deathT - EPS - 3) / HARMLESS_TRAVEL_S, "it walks at its own pace");
+  assert.equal(frameAt(show, 3 - EPS).actors.some((actor) => actor.castle === "keep" && actor.eventId === "after"), false);
+  assert.equal(frameAt(show, 3.5).castles.keep.looks, 3, "no look is paid for it");
   assert.equal(
-    frame.actors.some((actor) => actor.castle === "keep" && actor.eventId === "after"),
+    frameAt(show, 3.5).effects.some((effect) => effect.castle === "keep" && effect.eventId === "after"),
     false,
-    "no Outcome, no visitor",
   );
   assert.equal(
     frame.actors.some((actor) => actor.castle === "other" && actor.eventId === "after"),
@@ -2011,4 +2145,54 @@ test("300 made-up rounds: purse, walls, counts, doom and the end state hold in e
   assert.ok(seen.late > 100, `late stops: ${seen.late}`);
   assert.ok(seen.slowAnswer > 500, `answers after the visitor: ${seen.slowAnswer}`);
   assert.ok(seen.outOfOrder > 200, `castles with blows landing out of order: ${seen.outOfOrder}`);
+});
+
+// ---------------------------------------------------------------------------
+// Fix round: a castle that cannot pay to look is seen to be unable to.
+
+test("cannotPay: from a skipped visitor until the next look the castle pays for, and the lamp says so", () => {
+  for (const name of fixtureShow.castles) {
+    const rows = fixture.round.timeline.filter((outcome) => outcome.model === name);
+    const deathT = fixtureShow.plans[name].deathT;
+    for (let t = 0; t < fixtureShow.duration; t += STEP) {
+      const shown = frameAt(fixtureShow, t).castles[name];
+      const before = rows.filter((outcome) => outcome.t <= t);
+      const last = before.length > 0 ? before[before.length - 1] : null;
+      const expected = shown.alive && last !== null && last.result === "skipped";
+      assert.equal(shown.cannotPay, expected, `${name} at ${t}`);
+      if (shown.lamp === "broke") assert.ok(shown.cannotPay, `${name} at ${t}: a broke lamp on a castle that can pay`);
+      if (shown.cannotPay && shown.lamp !== "looking" && shown.lamp !== "alarm") assert.equal(shown.lamp, "broke", `${name} at ${t}`);
+      if (deathT !== null && t >= deathT) assert.equal(shown.cannotPay, false);
+    }
+  }
+  // fixture-pricey runs dry at 66.625 and pays for its next look at 73.072.
+  const pricey = (t) => frameAt(fixtureShow, t).castles["fixture-pricey"];
+  assert.equal(pricey(66.6).cannotPay, false);
+  assert.equal(pricey(66.7).cannotPay, true);
+  assert.equal(pricey(70).lamp, "broke");
+  assert.equal(pricey(73.1).cannotPay, false);
+  assert.equal(pricey(73.1).lamp, "looking");
+  for (const other of ["fixture-steady", "fixture-slow", "fixture-sloppy"]) {
+    for (let t = 0; t < fixtureShow.duration; t += 1) assert.equal(frameAt(fixtureShow, t).castles[other].cannotPay, false, `${other} at ${t}`);
+  }
+});
+
+test("a visitor nobody looked at, because the castle could not pay, walks marked as skipped", () => {
+  const skipped = new Set(
+    fixture.round.timeline.filter((outcome) => outcome.result === "skipped").map((outcome) => `${outcome.model}|${outcome.eventId}`),
+  );
+  let marked = 0;
+  for (let t = 0; t < fixtureShow.duration; t += STEP) {
+    for (const actor of frameAt(fixtureShow, t).actors) {
+      const was = actor.role === "visitor" && skipped.has(`${actor.castle}|${actor.eventId}`);
+      assert.equal(actor.skipped, was, `${actor.key} at ${t}`);
+      if (was) {
+        marked += 1;
+        assert.equal(actor.flagged, false);
+      }
+    }
+  }
+  assert.ok(marked > 20, "pricey's skipped visitors are on the board");
+  const at70 = frameAt(fixtureShow, 75).actors.filter((actor) => actor.castle === "fixture-pricey" && actor.skipped);
+  assert.ok(at70.length > 0, "at 75 pricey has skipped visitors on its road");
 });

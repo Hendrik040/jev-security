@@ -1118,7 +1118,7 @@ test("summarise: game says what the castle met in the game, apart from what the 
     const { game, stats } = entry;
     const met = metBy(entry.name);
     assert.deepEqual(Object.keys(game), [
-      "visitors", "faced", "looked", "skipped", "notReached", "paidUsd",
+      "visitors", "faced", "looked", "skipped", "notReached", "paidUsd", "medianLatencyS",
       "attackers", "attackersFaced", "attackersUnjudged", "harmlessFaced", "fell", "fellAt",
     ]);
     assert.equal(game.visitors, 200);
@@ -1332,7 +1332,7 @@ test("renderClosing: what the recording holds and what the castle met stand in s
     "lookout", "visitors asked about", "failed calls", "median latency", "cost per look", "per million looks", "cost of the whole recording",
   ]);
   assert.deepEqual(tables.visitors.headers, [
-    "lookout", "visitors faced", "looked at", "skipped, could not pay", "never reached", "paid for looks", "king", "walls", "gold",
+    "lookout", "visitors faced", "looked at", "skipped, could not pay", "never reached", "paid for looks", "median answer time", "king", "walls", "gold",
   ]);
   assert.deepEqual(tables.attackers.headers, [
     "lookout", "attackers faced", "stopped", "late", "wrong kind", "missed", "walked in unjudged", "harmless faced", "false alarms",
@@ -1377,7 +1377,7 @@ test("renderClosing: what the recording holds and what the castle met stand in s
     );
     assert.equal(attackers["harmless faced"], `${entry.game.harmlessFaced} of 128`);
     assert.equal(attackers["false alarms"], String(entry.stats.falseAlarms));
-    assert.equal(visitors.king, String(entry.final.kingHp));
+    assert.equal(visitors.king, `${entry.final.kingHp} of ${CONFIG.kingHp}`);
   }
   assert.deepEqual(tables.recording.fell, [], "the recording has no fallen castles in it");
   assert.deepEqual(tables.visitors.fell, [false, false, true, true]);
@@ -1429,6 +1429,8 @@ test("renderClosing: a fall in a hand-made round, counted by the real rules", ()
   assert.equal(entry.final.alive, false);
   assert.deepEqual(entry.game, {
     visitors: all, faced: fatal, looked: fatal, skipped: 0, notReached: 1, paidUsd: fatal / 1000,
+    // every call failed: no answer, so no answer time
+    medianLatencyS: null,
     attackers: all, attackersFaced: fatal, attackersUnjudged: 0, harmlessFaced: 0,
     fell: true, fellAt: { eventId: "e" + fatal, wave: 1, t: fatal },
   });
@@ -1521,4 +1523,61 @@ test("the closing card and the scoreboard write the same money and the same time
   assert.equal(formatMoney(0.344082), "$0.3440");
   assert.equal(formatMoney(0.650694), "$0.6506");
   assert.ok(renderScoreboard(end).includes("$0.6506"));
+});
+
+// ------------------------------------------------------- fix round: the card
+
+test("the report cuts gold: a look of $0.001743 is 21.78 gold, not 21.79", () => {
+  const report = reportFor(LOADED, "fixture-slow", "e0138");
+  const rows = Object.fromEntries(report.happened.rows.map((row) => [row.label, row.value]));
+  assert.equal(rows["The look cost"], "$0.001743 = 21.78 gold");
+  assert.equal(rows["Gold change"], "-21.78");
+});
+
+test("renderClosing writes gold the way the scoreboard does: whole gold, cut", async () => {
+  const { formatGold } = await import("../src/format.js");
+  const summary = summarise(LOADED);
+  const tables = ownTables(renderClosing({ paper: PAPER, summary, meta: META }));
+  const gold = (name) => ownRow(tables.visitors, name).gold;
+  assert.equal(gold("fixture-slow"), "1863");
+  assert.equal(gold("fixture-sloppy"), "6019");
+  assert.equal(gold("fixture-pricey"), "6");
+  for (const entry of summary) assert.equal(gold(entry.name), formatGold(entry.final.gold));
+});
+
+test("renderClosing gives king and walls with what they are out of", () => {
+  const summary = summarise(LOADED);
+  const tables = ownTables(renderClosing({ paper: PAPER, summary, meta: META }));
+  const steady = ownRow(tables.visitors, "fixture-steady");
+  assert.equal(steady.king, `100 of ${CONFIG.kingHp}`);
+  assert.equal(steady.walls, `100 of ${CONFIG.wallHp}`);
+  assert.equal(ownRow(tables.visitors, "fixture-slow").walls, `90 of ${CONFIG.wallHp}`);
+});
+
+test("summarise and the closing card give the game's median answer time, the scoreboard's number at the end", async () => {
+  const { reresolve } = await import("../src/controls.js");
+  for (const step of [1, 4]) {
+    const { round, show, summary } = reresolve(LOADED, step, CONFIG);
+    const end = frameAt(show, show.duration);
+    const model = scoreModel(end, LOADED, { latencyScale: step, round, config: { ...CONFIG, latencyScale: step } });
+    const tables = ownTables(renderClosing({ paper: PAPER, summary, meta: META, latencyScale: step }));
+    assert.ok(tables.visitors.headers.includes("median answer time"));
+    for (const entry of summary) {
+      const row = model.rows.find((r) => r.name === entry.name);
+      assert.equal(entry.game.medianLatencyS * 1000, row.medianLatencyMs, `${entry.name} at ${step}`);
+      assert.equal(ownRow(tables.visitors, entry.name)["median answer time"], formatMs(row.medianLatencyMs), `${entry.name} at ${step}`);
+    }
+  }
+});
+
+test("renderClosing says when the game was played with the dial turned, and not otherwise", () => {
+  const plain = visibleText(renderClosing({ paper: PAPER, summary: summarise(LOADED), meta: META }));
+  assert.doesNotMatch(plain, /slower|faster|dial/);
+  const slow = visibleText(renderClosing({ paper: PAPER, summary: summarise(LOADED), meta: META, latencyScale: 4 })).replace(/\s+/g, " ");
+  assert.match(slow, /In the game the lookouts answered 4x slower than recorded/);
+  const fast = visibleText(renderClosing({ paper: PAPER, summary: summarise(LOADED), meta: META, latencyScale: 0.25 })).replace(/\s+/g, " ");
+  assert.match(fast, /In the game the lookouts answered 4x faster than recorded/);
+  // It stands before the game's tables, after the recording's.
+  assert.ok(slow.indexOf("4x slower") > slow.indexOf("cost of the whole recording"));
+  assert.ok(slow.indexOf("4x slower") < slow.indexOf("In the game: what each castle looked at"));
 });
