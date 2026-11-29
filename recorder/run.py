@@ -100,6 +100,7 @@ ASSUMED_OUTPUT_TOKENS = {
     "sonnet-5.5": 2000,
     "haiku-5.5": 1000,
     "terra-medium": 1000,
+    "sol-6.2": 1000,
 }
 DEFAULT_ASSUMED_OUTPUT_TOKENS = 1000
 
@@ -587,7 +588,7 @@ def _parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=text, description=text)
         command.add_argument("--scenario", default=DEFAULT_SCENARIO, help=f"scenario file (default {DEFAULT_SCENARIO})")
         command.add_argument(
-            "--models", required=True, help="lookouts, comma-separated: jev, gemini-flash, opus-5.5, sonnet-5.5, haiku-5.5, terra-medium, fake:<profile>"
+            "--models", required=True, help="lookouts, comma-separated: jev, gemini-flash, opus-5.5, sonnet-5.5, haiku-5.5, terra-medium, sol-6.2, fake:<profile>"
         )
         command.add_argument("--limit", type=int, help="ask each lookout at most this many events now (a probe)")
         command.add_argument("--env-file", help=f"env file with the keys (default {DEFAULT_ENV_FILE}); read only for live lookouts")

@@ -19,7 +19,7 @@ import copy
 
 CHECKED = "2026-11-27"
 # Sonnet 5.5 and Haiku 5.5 were added later and read from the same page on this day.
-CHECKED_CLAUDE = "2026-11-29"
+CHECKED_CLAUDE = "2026-11-29"  # also gpt-6.2-sol, read from the OpenAI page that day
 
 
 def _listed(input_usd: float, output_usd: float, source: str, **extra) -> dict:
@@ -60,6 +60,10 @@ PRICES: dict[str, dict] = {
     # Standard tier, short context. OpenAI lists two Terra models; SIEGE_TERRA_MODEL says which one is used.
     "gpt-6.1-terra": _listed(1.0, 5.0, _OPENAI),
     "gpt-5.6-terra": _listed(2.0, 12.0, _OPENAI),
+    "gpt-6.2-sol": {
+        **_listed(2.0, 10.0, _OPENAI, note="Standard tier, short context. Above 272K input tokens: 4.00 input and 15.00 output."),
+        "date": CHECKED_CLAUDE,
+    },
     "fixture-steady": _made_up(1),
     "fixture-slow": _made_up(20),
     "fixture-sloppy": _made_up(1),

@@ -261,8 +261,18 @@ class TerraRig(Rig):
         return cls.response({"type": "output_text", "text": json.dumps(judgment), "annotations": []}, input_tokens, output_tokens)
 
 
-RIGS = [JevRig, OpusRig, SonnetRig, HaikuRig, GeminiRig, TerraRig]
-LLM_RIGS = [OpusRig, SonnetRig, HaikuRig, GeminiRig, TerraRig]
+class SolRig(TerraRig):
+    name = "sol-6.2"
+    model_id = "gpt-6.2-sol"
+
+    def build(self, transport):
+        from recorder.clients.openai_client import SolClient
+
+        return SolClient(KEY, **self.kwargs(transport))
+
+
+RIGS = [JevRig, OpusRig, SonnetRig, HaikuRig, GeminiRig, TerraRig, SolRig]
+LLM_RIGS = [OpusRig, SonnetRig, HaikuRig, GeminiRig, TerraRig, SolRig]
 CLAUDE_RIGS = [OpusRig, SonnetRig, HaikuRig]
 all_rigs = pytest.mark.parametrize("rig_type", RIGS, ids=lambda rig: rig.name)
 llm_rigs = pytest.mark.parametrize("rig_type", LLM_RIGS, ids=lambda rig: rig.name)
@@ -701,6 +711,21 @@ def test_terra_is_asked_with_medium_effort_and_a_strict_schema():
     assert body["store"] is False
 
 
+def test_sol_is_gpt_6_2_sol_asked_like_terra():
+    rig = SolRig([SolRig.ok(GOOD)])
+    answer = rig.client.ask(EVENT)
+    assert answer.ok and answer.model == "sol-6.2"
+    body = rig.body()
+    assert body["model"] == "gpt-6.2-sol"
+    assert body["reasoning"] == {"effort": "medium"}
+    assert body["text"]["format"]["strict"] is True
+    assert rig.client.settings == {"reasoning_effort": "medium"}
+    # Read from developers.openai.com/api/docs/pricing on 2026-11-29: standard tier, short context.
+    price = PRICES["gpt-6.2-sol"]
+    assert (price["input"], price["output"], price["verified"], price["date"]) == (2.0, 10.0, True, "2026-11-29")
+    assert "272K" in price["note"]
+
+
 def test_terra_refusal_is_recorded_as_a_refusal():
     rig = TerraRig([TerraRig.response({"type": "refusal", "refusal": "I can't help with that."})])
     assert_failed(rig.client.ask(EVENT), "refusal")
@@ -785,7 +810,7 @@ def test_claude_prices_are_the_listed_ones():
 
 
 def test_client_names():
-    assert CLIENT_NAMES == ("jev", "gemini-flash", "opus-5.5", "sonnet-5.5", "haiku-5.5", "terra-medium")
+    assert CLIENT_NAMES == ("jev", "gemini-flash", "opus-5.5", "sonnet-5.5", "haiku-5.5", "terra-medium", "sol-6.2")
     assert FAKE_NAMES == ("fake:steady", "fake:slow", "fake:sloppy", "fake:pricey")
     with pytest.raises(ConfigError, match="fake:steady"):
         make_client("fake")
@@ -800,7 +825,7 @@ def test_real_clients_are_built_from_the_environment_only(monkeypatch):
     built = {name: make_client(name) for name in CLIENT_NAMES}
     assert {name: client.name for name, client in built.items()} == {name: name for name in CLIENT_NAMES}
     assert [client.model_id for client in built.values()] == [
-        "jev-1.14.0", "gemini-3.6-flash", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-6.1-terra",
+        "jev-1.14.0", "gemini-3.6-flash", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-6.1-terra", "gpt-6.2-sol",
     ]  # fmt: skip
     for client in built.values():
         assert client.fixture is False and KEY not in repr(client)
@@ -833,6 +858,7 @@ def test_terra_has_no_default_model(monkeypatch):
         ("sonnet-5.5", "ANTHROPIC_API_KEY"),
         ("haiku-5.5", "ANTHROPIC_API_KEY"),
         ("terra-medium", "OPENAI_API_KEY"),
+        ("sol-6.2", "OPENAI_API_KEY"),
     ],
 )
 def test_a_missing_key_is_named_before_anything_is_sent(monkeypatch, name, variable):

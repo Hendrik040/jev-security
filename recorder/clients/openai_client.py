@@ -1,8 +1,8 @@
-"""OpenAI's Terra, through the OpenAI SDK (Responses API).
+"""OpenAI's Terra and GPT-6.2 Sol, through the OpenAI SDK (Responses API).
 
-Called with medium reasoning effort and the answer forced into the schema from
-`recorder.questions` (strict structured output). The model id is not fixed in
-this repo: it comes from SIEGE_TERRA_MODEL. Reasoning tokens are part of the
+Both are called with medium reasoning effort and the answer forced into the
+schema from `recorder.questions` (strict structured output). Terra's model id is
+not fixed in this repo: it comes from SIEGE_TERRA_MODEL. Sol is gpt-6.2-sol. Reasoning tokens are part of the
 reported output tokens and are billed as output.
 """
 
@@ -21,8 +21,10 @@ BASE_URL = "https://api.openai.com/v1"
 REASONING_EFFORT = "medium"
 
 
-class TerraClient(LookoutClient):
-    name = "terra-medium"
+class OpenAIClient(LookoutClient):
+    """One OpenAI reasoning model as a lookout."""
+
+    name: str
     settings = {"reasoning_effort": REASONING_EFFORT}
 
     def __init__(self, api_key: str, model_id: str, *, transport=None, **timing):
@@ -66,3 +68,15 @@ class TerraClient(LookoutClient):
         except ValueError:
             judgment = None
         return Reply(judgment, input_tokens, output_tokens)
+
+
+class TerraClient(OpenAIClient):
+    name = "terra-medium"
+
+
+class SolClient(OpenAIClient):
+    name = "sol-6.2"
+    model_id = "gpt-6.2-sol"
+
+    def __init__(self, api_key: str, *, transport=None, **timing):
+        super().__init__(api_key, SolClient.model_id, transport=transport, **timing)

@@ -11,6 +11,7 @@ Keys and model ids are read from the environment here and nowhere else:
     sonnet-5.5     ANTHROPIC_API_KEY
     haiku-5.5      ANTHROPIC_API_KEY
     terra-medium   OPENAI_API_KEY, SIEGE_TERRA_MODEL (no default)
+    sol-6.2        OPENAI_API_KEY (model gpt-6.2-sol)
 
 This module does not read `.env`; whoever starts a recording puts the keys into
 the environment. A fake needs no key and imports no SDK.
@@ -24,7 +25,7 @@ from recorder.clients.base import Answer, Client, ConfigError
 from recorder.clients.fake import PROFILES, FakeClient
 from recorder.prices import PRICES
 
-CLIENT_NAMES = ("jev", "gemini-flash", "opus-5.5", "sonnet-5.5", "haiku-5.5", "terra-medium")
+CLIENT_NAMES = ("jev", "gemini-flash", "opus-5.5", "sonnet-5.5", "haiku-5.5", "terra-medium", "sol-6.2")
 FAKE_NAMES = tuple(f"fake:{profile}" for profile in PROFILES)
 
 # Listed on Google's price page on 2026-11-27. Not yet confirmed by a call.
@@ -79,4 +80,8 @@ def make_client(name: str) -> Client:
         from recorder.clients.openai_client import TerraClient
 
         return TerraClient(_key("OPENAI_API_KEY", name), model_id)
+    if name == "sol-6.2":
+        from recorder.clients.openai_client import SolClient
+
+        return SolClient(_key("OPENAI_API_KEY", name))
     raise ConfigError(f"Unknown lookout {name!r}. Choose from: {', '.join(CLIENT_NAMES + FAKE_NAMES)}.")
