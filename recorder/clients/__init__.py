@@ -8,6 +8,8 @@ Keys and model ids are read from the environment here and nowhere else:
     jev            TYPESAFE_API_KEY
     gemini-flash   GEMINI_API_KEY or GOOGLE_API_KEY, SIEGE_GEMINI_MODEL (default gemini-3.6-flash)
     opus-5.5       ANTHROPIC_API_KEY
+    sonnet-5.5     ANTHROPIC_API_KEY
+    haiku-5.5      ANTHROPIC_API_KEY
     terra-medium   OPENAI_API_KEY, SIEGE_TERRA_MODEL (no default)
 
 This module does not read `.env`; whoever starts a recording puts the keys into
@@ -22,7 +24,7 @@ from recorder.clients.base import Answer, Client, ConfigError
 from recorder.clients.fake import PROFILES, FakeClient
 from recorder.prices import PRICES
 
-CLIENT_NAMES = ("jev", "gemini-flash", "opus-5.5", "terra-medium")
+CLIENT_NAMES = ("jev", "gemini-flash", "opus-5.5", "sonnet-5.5", "haiku-5.5", "terra-medium")
 FAKE_NAMES = tuple(f"fake:{profile}" for profile in PROFILES)
 
 # Listed on Google's price page on 2026-11-27. Not yet confirmed by a call.
@@ -61,10 +63,11 @@ def make_client(name: str) -> Client:
 
         # .env.example calls the key GOOGLE_API_KEY; GEMINI_API_KEY is Google's other name for it and wins.
         return GeminiClient(_key("GEMINI_API_KEY", name, also="GOOGLE_API_KEY"), _env("SIEGE_GEMINI_MODEL") or GEMINI_DEFAULT_MODEL)
-    if name == "opus-5.5":
-        from recorder.clients.anthropic_client import OpusClient
+    if name in ("opus-5.5", "sonnet-5.5", "haiku-5.5"):
+        from recorder.clients.anthropic_client import HaikuClient, OpusClient, SonnetClient
 
-        return OpusClient(_key("ANTHROPIC_API_KEY", name))
+        claude = {"opus-5.5": OpusClient, "sonnet-5.5": SonnetClient, "haiku-5.5": HaikuClient}[name]
+        return claude(_key("ANTHROPIC_API_KEY", name))
     if name == "terra-medium":
         model_id = _env("SIEGE_TERRA_MODEL")
         if not model_id:

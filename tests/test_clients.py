@@ -171,6 +171,26 @@ class OpusRig(Rig):
         return cls.message(json.dumps(judgment), input_tokens, output_tokens)
 
 
+class SonnetRig(OpusRig):
+    name = "sonnet-5.5"
+    model_id = "claude-sonnet-5-5"
+
+    def build(self, transport):
+        from recorder.clients.anthropic_client import SonnetClient
+
+        return SonnetClient(KEY, **self.kwargs(transport))
+
+
+class HaikuRig(OpusRig):
+    name = "haiku-5.5"
+    model_id = "claude-haiku-5-5"
+
+    def build(self, transport):
+        from recorder.clients.anthropic_client import HaikuClient
+
+        return HaikuClient(KEY, **self.kwargs(transport))
+
+
 class GeminiRig(Rig):
     name = "gemini-flash"
     model_id = "gemini-3.6-flash"
@@ -241,8 +261,9 @@ class TerraRig(Rig):
         return cls.response({"type": "output_text", "text": json.dumps(judgment), "annotations": []}, input_tokens, output_tokens)
 
 
-RIGS = [JevRig, OpusRig, GeminiRig, TerraRig]
-LLM_RIGS = [OpusRig, GeminiRig, TerraRig]
+RIGS = [JevRig, OpusRig, SonnetRig, HaikuRig, GeminiRig, TerraRig]
+LLM_RIGS = [OpusRig, SonnetRig, HaikuRig, GeminiRig, TerraRig]
+CLAUDE_RIGS = [OpusRig, SonnetRig, HaikuRig]
 all_rigs = pytest.mark.parametrize("rig_type", RIGS, ids=lambda rig: rig.name)
 llm_rigs = pytest.mark.parametrize("rig_type", LLM_RIGS, ids=lambda rig: rig.name)
 
@@ -600,12 +621,14 @@ def test_jev_output_tokens_are_free():
     assert rig.client.ask(EVENT).cost_usd == pytest.approx(0.042)
 
 
-def test_opus_is_called_with_api_defaults_and_the_schema():
-    rig = OpusRig([OpusRig.ok(GOOD)])
-    rig.client.ask(EVENT)
+@pytest.mark.parametrize("Rig_", CLAUDE_RIGS, ids=lambda r: r.name)
+def test_claude_lookouts_are_called_with_api_defaults_and_the_schema(Rig_):
+    rig = Rig_([Rig_.ok(GOOD)])
+    answer = rig.client.ask(EVENT)
+    assert answer.ok and answer.model == Rig_.name
     request, body = rig.requests[0], rig.body()
     assert request.url.path == "/v1/messages"
-    assert body["model"] == "claude-opus-5-5"
+    assert body["model"] == Rig_.model_id
     assert body["system"] == LLM_SYSTEM
     assert body["messages"] == [{"role": "user", "content": llm_prompt(EVENT).user}]
     assert body["output_config"] == {"format": {"type": "json_schema", "schema": LLM_SCHEMA}}
@@ -614,8 +637,9 @@ def test_opus_is_called_with_api_defaults_and_the_schema():
     assert set(body) == {"model", "max_tokens", "system", "messages", "output_config"}
 
 
-def test_opus_refusal_is_recorded_as_a_refusal():
-    rig = OpusRig([OpusRig.message("", stop_reason="refusal", output_tokens=4)])
+@pytest.mark.parametrize("Rig_", CLAUDE_RIGS, ids=lambda r: r.name)
+def test_claude_refusal_is_recorded_as_a_refusal(Rig_):
+    rig = Rig_([Rig_.message("", stop_reason="refusal", output_tokens=4)])
     answer = rig.client.ask(EVENT)
     assert_failed(answer, "refusal")
     assert answer.input_tokens == 1800
@@ -695,7 +719,8 @@ def test_terra_with_an_unpriced_model_id_records_no_cost():
 def test_each_client_says_which_call_settings_it_uses():
     # These go into meta.json, so a round shows how each lookout was asked.
     assert JevRig([JevRig.ok(GOOD)]).client.settings == {}
-    assert OpusRig([OpusRig.ok(GOOD)]).client.settings == {"max_tokens": 16000, "thinking": "API default", "effort": "API default"}
+    for Rig_ in CLAUDE_RIGS:
+        assert Rig_([Rig_.ok(GOOD)]).client.settings == {"max_tokens": 16000, "thinking": "API default", "effort": "API default"}
     assert GeminiRig([GeminiRig.ok(GOOD)]).client.settings == {"thinking_level": "MINIMAL"}
     assert TerraRig([TerraRig.ok(GOOD)]).client.settings == {"reasoning_effort": "medium"}
     assert FakeClient("steady").settings == {}
@@ -720,7 +745,7 @@ def test_jev_price_is_input_only():
 
 
 def test_every_price_is_either_sourced_or_null():
-    assert {"jev-1.14.0", "claude-opus-5-5", "gemini-3.6-flash"} <= set(PRICES)
+    assert {"jev-1.14.0", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-3.6-flash"} <= set(PRICES)
     for model_id, price in PRICES.items():
         assert {"input", "output", "source", "date", "verified", "fixture"} <= set(price), model_id
         if price["fixture"]:
@@ -745,11 +770,22 @@ def test_an_unknown_model_has_no_price_and_no_cost():
     assert price_for("some-model-nobody-priced")["input"] is None  # a copy, not the table
 
 
+def test_claude_prices_are_the_listed_ones():
+    # Read from platform.claude.com/docs/en/about-claude/pricing on 2026-11-29.
+    listed = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
+    for model_id, (input_usd, output_usd) in listed.items():
+        price = PRICES[model_id]
+        assert (price["input"], price["output"], price["verified"]) == (input_usd, output_usd, True), model_id
+        assert price["source"] == "https://platform.claude.com/docs/en/about-claude/pricing"
+    # Haiku 5.5 costs more above 100,000 prompt tokens; a lookout's prompt is far below that, and the entry says so.
+    assert "100,000" in PRICES["claude-haiku-5-5"]["note"]
+
+
 # --- the factory ----------------------------------------------------------------
 
 
 def test_client_names():
-    assert CLIENT_NAMES == ("jev", "gemini-flash", "opus-5.5", "terra-medium")
+    assert CLIENT_NAMES == ("jev", "gemini-flash", "opus-5.5", "sonnet-5.5", "haiku-5.5", "terra-medium")
     assert FAKE_NAMES == ("fake:steady", "fake:slow", "fake:sloppy", "fake:pricey")
     with pytest.raises(ConfigError, match="fake:steady"):
         make_client("fake")
@@ -764,7 +800,7 @@ def test_real_clients_are_built_from_the_environment_only(monkeypatch):
     built = {name: make_client(name) for name in CLIENT_NAMES}
     assert {name: client.name for name, client in built.items()} == {name: name for name in CLIENT_NAMES}
     assert [client.model_id for client in built.values()] == [
-        "jev-1.14.0", "gemini-3.6-flash", "claude-opus-5-5", "gpt-6.1-terra",
+        "jev-1.14.0", "gemini-3.6-flash", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-6.1-terra",
     ]  # fmt: skip
     for client in built.values():
         assert client.fixture is False and KEY not in repr(client)
@@ -790,7 +826,14 @@ def test_terra_has_no_default_model(monkeypatch):
 
 @pytest.mark.parametrize(
     "name, variable",
-    [("jev", "TYPESAFE_API_KEY"), ("gemini-flash", "GEMINI_API_KEY"), ("opus-5.5", "ANTHROPIC_API_KEY"), ("terra-medium", "OPENAI_API_KEY")],
+    [
+        ("jev", "TYPESAFE_API_KEY"),
+        ("gemini-flash", "GEMINI_API_KEY"),
+        ("opus-5.5", "ANTHROPIC_API_KEY"),
+        ("sonnet-5.5", "ANTHROPIC_API_KEY"),
+        ("haiku-5.5", "ANTHROPIC_API_KEY"),
+        ("terra-medium", "OPENAI_API_KEY"),
+    ],
 )
 def test_a_missing_key_is_named_before_anything_is_sent(monkeypatch, name, variable):
     monkeypatch.setenv("SIEGE_TERRA_MODEL", "gpt-6.1-terra")

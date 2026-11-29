@@ -18,6 +18,8 @@ from __future__ import annotations
 import copy
 
 CHECKED = "2026-11-27"
+# Sonnet 5.5 and Haiku 5.5 were added later and read from the same page on this day.
+CHECKED_CLAUDE = "2026-11-29"
 
 
 def _listed(input_usd: float, output_usd: float, source: str, **extra) -> dict:
@@ -31,11 +33,22 @@ def _made_up(factor: int) -> dict:
 UNPRICED: dict = {"input": None, "output": None, "source": None, "date": None, "verified": False, "fixture": False}
 
 _OPENAI = "https://developers.openai.com/api/docs/pricing"
+_CLAUDE = "https://platform.claude.com/docs/en/about-claude/pricing"
 
 PRICES: dict[str, dict] = {
     # "You pay per input token. Output tokens are free."
     "jev-1.14.0": _listed(0.042, 0.0, "https://docs.typesafe.ai/go/models.md"),
-    "claude-opus-5-5": _listed(4.0, 20.0, "https://platform.claude.com/docs/en/about-claude/pricing"),
+    "claude-opus-5-5": _listed(4.0, 20.0, _CLAUDE),
+    "claude-sonnet-5-5": {**_listed(2.0, 10.0, _CLAUDE), "date": CHECKED_CLAUDE},
+    "claude-haiku-5-5": {
+        **_listed(
+            0.10,
+            0.50,
+            _CLAUDE,
+            note="Listed for prompts up to 100,000 tokens; above that 0.50 input and 2.50 output. A lookout's prompt is a few thousand tokens.",
+        ),
+        "date": CHECKED_CLAUDE,
+    },
     # ai.google.dev/gemini-api/docs/pricing redirects to this page. Paid tier, standard.
     "gemini-3.6-flash": _listed(
         0.75,

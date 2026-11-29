@@ -1101,3 +1101,12 @@ def test_the_committed_fixture_round_is_what_the_command_writes(full):
     assert {model["name"]: model["model_id"] for model in ours["models"]} == FIXTURE_MODEL_IDS
     for model in ours["models"]:  # each committed file names its own lookout's model on every line
         assert {row["model"] for row in rows_of(committed / model["file"])} == {model["model_id"]}
+
+
+def test_every_real_lookout_has_its_own_output_token_assumption():
+    # A missing entry would fall back to the default without anyone deciding it.
+    from recorder.clients import CLIENT_NAMES
+
+    assert set(run.ASSUMED_OUTPUT_TOKENS) == set(CLIENT_NAMES)
+    # Sonnet 5.5 thinks at effort high by default, Opus 5.5 and Haiku 5.5 at medium.
+    assert run.ASSUMED_OUTPUT_TOKENS["sonnet-5.5"] >= run.ASSUMED_OUTPUT_TOKENS["opus-5.5"]
