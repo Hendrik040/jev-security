@@ -15,6 +15,10 @@ dot files, backslashes and empty segments are refused and no way of writing
 the path climbs out. Links are resolved and must still end up inside the
 folder they were asked from. Folders are not listed. The server listens on
 127.0.0.1 only and answers only requests addressed to this machine.
+
+`python -m recorder live` (recorder/live.py) serves the same folders with this
+same handler: it subclasses `SiegeHandler`, adds `/live/...` and binds it with
+`make_server(..., handler=...)`.
 """
 
 from __future__ import annotations
@@ -179,10 +183,14 @@ class SiegeHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
 
-def make_server(root: Path | str = ROOT, port: int = PORT) -> ThreadingHTTPServer:
-    """A server for the three folders under root, on 127.0.0.1 only."""
-    handler = type("BoundSiegeHandler", (SiegeHandler,), {"root": Path(root).resolve()})
-    server = ThreadingHTTPServer((HOST, port), handler)
+def make_server(
+    root: Path | str = ROOT, port: int = PORT, handler: type[SiegeHandler] = SiegeHandler, **bound
+) -> ThreadingHTTPServer:
+    """A server for the three folders under root, on 127.0.0.1 only.
+
+    `handler` is SiegeHandler or a subclass of it; `bound` sets further class attributes on it."""
+    bound_handler = type(f"Bound{handler.__name__}", (handler,), {"root": Path(root).resolve(), **bound})
+    server = ThreadingHTTPServer((HOST, port), bound_handler)
     server.daemon_threads = True
     return server
 

@@ -2,6 +2,7 @@
 
     python -m recorder plan --models jev,gemini-flash,opus-5.5,terra-medium
     python -m recorder run  --models jev,gemini-flash,opus-5.5,terra-medium --out recordings/live/2026-11-27
+    python -m recorder live --models jev,haiku-5.5,sonnet-5.5,sol-6.2 --budget 5   (see recorder/live.py)
 
 `plan` prints how many requests each lookout would get and what they would
 cost at list price. It sends nothing and writes nothing.
@@ -597,10 +598,19 @@ def _parser() -> argparse.ArgumentParser:
         )
         if name == "run":
             command.add_argument("--yes", action="store_true", help="confirm in advance instead of answering the yes question (also for live models)")
+    from recorder import live
+
+    text = "print the plan, then serve the page and ask the lookouts while it plays (127.0.0.1 only)"
+    live.add_arguments(commands.add_parser("live", help=text, description=text))
     return parser
 
 
 def _run(args, stdin) -> int:
+    if args.command == "live":
+        from recorder import live
+
+        return live.command(args)
+
     def say(text: str = "") -> None:
         print(text, flush=True)
 

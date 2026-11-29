@@ -15,6 +15,14 @@ SDKs' own retries are switched off:
 - `latency_s` is the wall time of the call that produced the answer. Time spent
   waiting to retry is the recorder's rate limit, not the model's speed.
 
+The live server (recorder/live.py) passes `ask(event, timeout_s=...)`: then the
+whole call, the one retry and its wait included, has at most that many seconds.
+A call still out when they are up ends as `error: "timeout"` and is not waited
+for: it runs on in a thread of its own until the SDK's own `TIMEOUT_S`, and
+whatever it brings back is dropped. A retry whose wait would not end before the
+deadline is not made; the answer keeps the error that asked for it. The batch
+recorder passes no timeout and keeps `TIMEOUT_S`.
+
 `error` comes from a fixed list of words. Provider messages are never copied
 into an Answer, so nothing from a request (a key, a header) can end up in a
 recording.
@@ -23,6 +31,7 @@ recording.
 from __future__ import annotations
 
 import math
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Protocol
@@ -78,7 +87,7 @@ class Client(Protocol):
     price: dict  # this model's entry from recorder.prices
     settings: dict  # how the model is called beyond the questions (thinking level, effort); goes into meta.json
 
-    def ask(self, event: Event) -> Answer: ...
+    def ask(self, event: Event, timeout_s: float | None = None) -> Answer: ...
 
 
 # --- checking what a model said --------------------------------------------------
@@ -177,6 +186,10 @@ def _retry_after_s(headers) -> float | None:
     return None
 
 
+class _OutOfTime(Exception):
+    """The live timeout ran out while a call was still out."""
+
+
 class LookoutClient:
     """Base of the four real clients. A subclass makes one provider call in `_call`."""
 
@@ -198,19 +211,24 @@ class LookoutClient:
         """Ask the provider once. Raise `CallFailed` when no reply came back."""
         raise NotImplementedError
 
-    def ask(self, event: Event) -> Answer:
+    def ask(self, event: Event, timeout_s: float | None = None) -> Answer:
+        """One event's answer. With `timeout_s`, the whole call, retry included, ends within that time."""
+        deadline = None if timeout_s is None else self._clock() + timeout_s
         retried = False
         while True:
             started = self._clock()
             try:
-                reply = self._call(event)
+                reply = self._call(event) if deadline is None else self._call_before(event, deadline)
+            except _OutOfTime:
+                return self._answer(event, self._clock() - started, None, "timeout", 0, 0)
             except CallFailed as failure:
                 latency = self._clock() - started
                 if failure.retryable and not retried:
-                    retried = True
-                    wait = RETRY_WAIT_S if failure.retry_after is None else failure.retry_after
-                    self._sleep(min(wait, MAX_RETRY_WAIT_S))
-                    continue
+                    wait = min(RETRY_WAIT_S if failure.retry_after is None else failure.retry_after, MAX_RETRY_WAIT_S)
+                    if deadline is None or self._clock() + wait < deadline:
+                        retried = True
+                        self._sleep(wait)
+                        continue
                 return self._answer(event, latency, None, failure.error, 0, 0)
             except Exception:
                 # Whatever else an SDK throws, for example over a 200 reply that is a sign-in page and
@@ -220,6 +238,28 @@ class LookoutClient:
             judgment = None if reply.error else check_judgment(reply.judgment, whole_severity=self.whole_severity)
             error = reply.error or (None if judgment else "invalid answer")
             return self._answer(event, latency, judgment, error, reply.input_tokens, reply.output_tokens)
+
+    def _call_before(self, event: Event, deadline: float) -> Reply:
+        """`_call` in a thread of its own, waited for until `deadline` at most; then `_OutOfTime`."""
+        remaining = deadline - self._clock()
+        if remaining <= 0:
+            raise _OutOfTime
+        outcome: dict = {}
+
+        def call() -> None:
+            try:
+                outcome["reply"] = self._call(event)
+            except BaseException as error:  # handed to the waiting thread, which decides what it is
+                outcome["error"] = error
+
+        worker = threading.Thread(target=call, name=f"{self.name}-{event.id}", daemon=True)
+        worker.start()
+        worker.join(remaining)
+        if worker.is_alive():
+            raise _OutOfTime
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["reply"]
 
     def _answer(self, event, latency, judgment, error, input_tokens, output_tokens) -> Answer:
         judgment = judgment or dict.fromkeys(("any_attack", "hostile", "kind", "kind_probs", "severity"))

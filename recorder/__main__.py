@@ -1,4 +1,4 @@
-"""`python -m recorder plan ...` and `python -m recorder run ...`: see recorder/run.py."""
+"""`python -m recorder plan|run|live ...`: see recorder/run.py and recorder/live.py."""
 
 from recorder.run import main
 

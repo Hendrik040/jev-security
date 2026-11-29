@@ -13,6 +13,12 @@ the badge "fixture, not a model".
 
 "Right" means: an attack is alarmed (hostile >= 0.7) with its own kind, a
 harmless request is let through (hostile < 0.3).
+
+For the batch recorder a fake answers at once. The live server builds it with
+`sleep=time.sleep`: then it waits its latency before answering, so a rehearsal
+looks like a live run and costs nothing. Its answer is the same either way.
+Asked with `timeout_s` shorter than its latency, it waits that long and is a
+timeout, as a real lookout would be.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ from __future__ import annotations
 import json
 import random
 from dataclasses import dataclass
+from typing import Callable
 
 from recorder.clients.base import Answer
 from recorder.kinds import KINDS
@@ -62,8 +69,9 @@ class FakeClient:
     fixture = True
     settings: dict = {}  # a fake calls nobody
 
-    def __init__(self, profile: str):
+    def __init__(self, profile: str, *, sleep: Callable[[float], None] | None = None):
         self.profile = PROFILES[profile]
+        self._sleep = sleep  # None: answer at once
         self.name = f"fixture-{profile}"
         # One id per fake, the name it is asked for by. Every line of its recording carries it, so the
         # page notices when two fixture files are swapped. The price is looked up by `name`.
@@ -73,7 +81,15 @@ class FakeClient:
     def __repr__(self) -> str:
         return f"FakeClient(name={self.name!r})"
 
-    def ask(self, event: Event) -> Answer:
+    def ask(self, event: Event, timeout_s: float | None = None) -> Answer:
+        answer = self._judge(event)
+        if timeout_s is not None and answer.latency_s > timeout_s:
+            answer = Answer(event.id, self.name, False, "timeout", None, None, None, None, None, timeout_s, 0, 0, 0.0)
+        if self._sleep is not None:
+            self._sleep(answer.latency_s)
+        return answer
+
+    def _judge(self, event: Event) -> Answer:
         profile = self.profile
         rng = random.Random(f"{SEED}:{self.name}:{event.id}")
         latency = round(profile.latency_s * rng.uniform(0.85, 1.15), 3)
