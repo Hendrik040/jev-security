@@ -1,4 +1,4 @@
-"""The recorder command: plan a round, get a typed yes, record it, resume it.
+"""The recorder command: plan a round, confirm it, record it, resume it.
 
     python -m recorder plan --models jev,gemini-flash,opus-5.5,terra-medium
     python -m recorder run  --models jev,gemini-flash,opus-5.5,terra-medium --out recordings/live/2026-11-27
@@ -6,9 +6,9 @@
 `plan` prints how many requests each lookout would get and what they would
 cost at list price. It sends nothing and writes nothing.
 
-`run` prints the same plan, then asks for a typed `yes`. For a live model the
-yes has to be typed at a terminal: it cannot be piped in or given as a flag.
-`--yes` exists only for the fixture lookouts, which call nobody.
+`run` prints the same plan, then asks for `yes`. `--yes` confirms it in
+advance, also for live models, so a round can be recorded unattended (Hendrik's
+call, 2026-11-29). The plan and its estimated spend are printed either way.
 
 A live lookout whose model has no verified list price is not recorded: no
 spend could be printed for it, and its answers would carry no cost.
@@ -596,7 +596,7 @@ def _parser() -> argparse.ArgumentParser:
             "--out", required=name == "run", help="round folder, e.g. recordings/live/2026-11-27; what is already there is kept"
         )
         if name == "run":
-            command.add_argument("--yes", action="store_true", help="skip the typed yes; accepted only when every lookout is a fixture")
+            command.add_argument("--yes", action="store_true", help="confirm in advance instead of answering the yes question (also for live models)")
     return parser
 
 
@@ -649,18 +649,11 @@ def _run(args, stdin) -> int:
         )
 
     live = [lookout.client.name for lookout in lookouts if not lookout.client.fixture]
-    if args.yes and live:
-        raise Refused(
-            f"--yes is only for fixture lookouts. {', '.join(live)} would call a model API, "
-            "and that needs the yes typed at the terminal."
-        )
     requests = sum(len(lookout.todo) for lookout in lookouts)
     say()
     if requests == 0:
         say("Nothing left to ask: every event already has its line.")
     elif not args.yes:
-        if live and not stdin.isatty():
-            raise Refused("A run that calls a model API needs the yes typed at a terminal; this input is not one.")
         to_whom = "to model APIs" if live else "to fixture lookouts (no network)"
         print(f"Type {CONFIRM_WORD} to send these requests {to_whom}: ", end="", flush=True)
         if stdin.readline().strip() != CONFIRM_WORD:

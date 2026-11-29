@@ -178,25 +178,22 @@ def test_a_fixture_round_can_be_confirmed_with_a_flag(tmp_path):
 
 
 @pytest.mark.parametrize("models", ["jev", "fake:steady,jev", "jev,fake:steady"])
-def test_the_flag_is_refused_as_soon_as_one_lookout_is_a_live_model(tmp_path, lookouts, capsys, models):
+def test_the_flag_also_confirms_a_live_run_so_it_can_run_unattended(tmp_path, lookouts, capsys, models):
+    # Hendrik, 2026-11-29: the agent must be able to record a round on its own.
     stub = lookouts(StubLookout())
     out = tmp_path / "round"
-    assert record("run", "--models", models, "--out", out, "--yes", typed="yes\n") == 2
-    assert not out.exists() and stub.asked == []
-    assert "--yes" in capsys.readouterr().err
+    assert record("run", "--models", models, "--out", out, "--yes") == 0
+    assert stub.asked == IDS
+    text = capsys.readouterr().out
+    assert "est. spend" in text, "the plan and the estimate are still printed first"
 
 
-def test_a_live_run_needs_the_yes_typed_at_a_terminal_not_piped(tmp_path, lookouts, capsys):
+def test_a_live_run_takes_a_piped_yes_and_stops_on_anything_else(tmp_path, lookouts):
     stub = lookouts(StubLookout())
     out = tmp_path / "round"
-    assert record("run", "--models", "jev", "--out", out, piped="yes\n") == 2
+    assert record("run", "--models", "jev", "--out", out, piped="no\n") == 1
     assert not out.exists() and stub.asked == []
-    assert "terminal" in capsys.readouterr().err
-
-    assert record("run", "--models", "jev", "--out", out, typed="no\n") == 1
-    assert not out.exists() and stub.asked == []
-
-    assert record("run", "--models", "jev", "--out", out, typed="yes\n") == 0
+    assert record("run", "--models", "jev", "--out", out, piped="yes\n") == 0
     assert stub.asked == IDS
 
 
