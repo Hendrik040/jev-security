@@ -62,3 +62,15 @@ def test_double_encoded_payloads_and_header_injection_are_attacks_not_typos():
     known_params = {"id", "cantidad"}
     for value in ("%253CSCRIPT%253Ealert%25281%2529", "any%250ASet-cookie%253A%2BTamper%253D1", "1AND+1%3D1"):
         assert group_of(record(value), "anomalous", known_pages, known_params) == "attack", value
+
+
+def test_the_full_sample_takes_every_anomalous_request_and_a_fixed_draw_of_normal_ones():
+    from recorder.framing import full_sample
+
+    normal = [record(str(n)) for n in range(50)]
+    anomalous = [record(f"{n}%27+OR+1%3D1") for n in range(7)] + [record(f"{n}%2F") for n in range(5)] + [record("1%7C")]
+    picked = full_sample(normal, anomalous, normal_count=20, seed=3)
+    assert picked == full_sample(normal, anomalous, normal_count=20, seed=3)
+    groups = [g for g, _ in picked]
+    assert groups.count("normal") == 20 and len(picked) == 20 + len(anomalous)
+    assert groups.count("unclear") == 1 and groups.count("attack") == 7 and groups.count("harmless_typo") == 5

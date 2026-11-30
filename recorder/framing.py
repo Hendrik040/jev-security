@@ -32,6 +32,7 @@ from recorder.csic import ANOMALOUS_FILE, NORMAL_FILE, SHOP, load_file
 from recorder.questions import JEV_MODEL
 
 GROUPS = ("normal", "harmless_typo", "attack", "probe")
+SCORED_GROUPS = GROUPS + ("unclear",)
 SIZES = {"normal": 60, "harmless_typo": 60, "attack": 60, "probe": 30}
 NEUTRAL = "neutral"
 
@@ -115,6 +116,18 @@ def stratified_sample(normal: list[dict], anomalous: list[dict], sizes: dict, se
     return picked
 
 
+def full_sample(normal: list[dict], anomalous: list[dict], normal_count: int | None, seed: int) -> list[tuple[str, dict]]:
+    """Every anomalous request (the unclear ones as their own group) and normal_count normal ones (None: all)."""
+    known_pages = {r["path"] for r in normal}
+    known_params = {k for r in normal for k, _ in _values(r)}
+    rng = random.Random(seed)
+    chosen = normal if normal_count is None else rng.sample(normal, normal_count)
+    picked = [("normal", r) for r in chosen]
+    picked += [(group_of(r, "anomalous", known_pages, known_params) or "unclear", r) for r in anomalous]
+    rng.shuffle(picked)
+    return picked
+
+
 def _state(record: dict) -> dict:
     return {"shop": copy.deepcopy(SHOP), "request": copy.deepcopy(record)}
 
@@ -128,15 +141,24 @@ def requests_for(record: dict) -> list[tuple[str, dict]]:
     return calls
 
 
-def run(out: Path, seed: int) -> None:
+def run(out: Path, seed: int, full: bool = False, normal_count: int | None = None, workers: int = 8) -> None:
     from typesafe_sdk import RetryPolicy, TypeSafeClient
 
     key = os.environ.get("TYPESAFE_API_KEY", "").strip()
     if not key:
         raise SystemExit("TYPESAFE_API_KEY is not set (use --env-file).")
     sdk = TypeSafeClient(api_key=key, base_url="https://api.typesafe.ai", timeout=60, retry=RetryPolicy(max_retries=1), compression=False)
-    sample = stratified_sample(load_file(NORMAL_FILE), load_file(ANOMALOUS_FILE), SIZES, seed)
+    if full:  # both normal files, every anomalous request
+        normal = load_file("normalTrafficTraining.txt") + load_file(NORMAL_FILE)
+        sample = full_sample(normal, load_file(ANOMALOUS_FILE), normal_count, seed)
+    else:
+        sample = stratified_sample(load_file(NORMAL_FILE), load_file(ANOMALOUS_FILE), SIZES, seed)
     out.parent.mkdir(parents=True, exist_ok=True)
+    done = set()
+    if out.exists():  # resume: a request with a line is not asked again
+        done = {json.loads(line)["n"] for line in out.read_text().splitlines() if line.strip()}
+    todo = [(n, item) for n, item in enumerate(sample) if n not in done]
+    print(f"{len(sample)} requests, {len(done)} already done, {len(todo)} to ask", flush=True)
     lock = Lock()
 
     def one(item):
@@ -151,8 +173,8 @@ def run(out: Path, seed: int) -> None:
         with lock, out.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(one, enumerate(sample)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(one, todo))
 
 
 def regroup(rows: list[dict]) -> list[dict]:
@@ -178,10 +200,10 @@ def score(path: Path) -> str:
                 series[label][row["group"]].append(p)
     lines = [f"{path.name}: {len(rows)} requests, {tokens:,} input tokens, ${tokens * 0.042 / 1e6:.4f}",
              "share answering yes (>= 0.7), mean probability in brackets", "",
-             f"{'phrasing':34s}" + "".join(f"{g:>20s}" for g in GROUPS)]
+             f"{'phrasing':34s}" + "".join(f"{g:>20s}" for g in SCORED_GROUPS)]
     for label in list(VARIANTS) + [f"{NEUTRAL} + {n}" for n in STATE_NOTES]:
         cells = []
-        for g in GROUPS:
+        for g in SCORED_GROUPS:
             ps = series[label][g]
             cells.append(f"{sum(p >= 0.7 for p in ps):3d}/{len(ps):<3d} ({sum(ps) / len(ps):.2f})" if ps else "-")
         lines.append(f"{label:34s}" + "".join(f"{c:>20s}" for c in cells))
@@ -194,6 +216,9 @@ def main(argv=None) -> int:
     parser.add_argument("--seed", type=int, default=11)
     parser.add_argument("--env-file")
     parser.add_argument("--score", help="only score an existing file")
+    parser.add_argument("--full", action="store_true", help="every anomalous request and normal ones from both files")
+    parser.add_argument("--normal-count", type=int, help="with --full: how many normal requests (default: all 72,000)")
+    parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args(argv)
     if args.score:
         print(score(Path(args.score)))
@@ -202,7 +227,7 @@ def main(argv=None) -> int:
         from recorder.run import load_env
 
         load_env(args.env_file)
-    run(Path(args.out), args.seed)
+    run(Path(args.out), args.seed, full=args.full, normal_count=args.normal_count, workers=args.workers)
     print(score(Path(args.out)))
     return 0
 
