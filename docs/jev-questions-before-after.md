@@ -204,7 +204,7 @@ What this shows:
   probes here, and what causes unsure answers on the siege shop's own
   `PUT /account/profile`. A route table would serve both.
 
-### The paper's comparison model on the same sample
+### The language models on the same sample
 
 The paper's tables compare Jev with Gemini 3.6 Flash (its abstract and
 conclusion say "GPT-5.6 Luna"; the tables, which are what we cite, say Gemini).
@@ -213,17 +213,37 @@ output at the lowest thinking level. It was asked version 1's questions about
 the same 300 requests (`recorder/eval_llm.py`; answers in
 `data/csic2010/results/`, not committed).
 
-| | Visible attacks (32) | Probes (19) | Nothing visible (99) | False alarms (150 normal) | Median answer | Per million decisions |
-|---|---|---|---|---|---|---|
-| Jev v1 | 28 | 0 | 12 | 0 | 62 ms | $89 |
-| Jev v2 | 29 | 17 | 19 | 0 | 61 ms | $69 |
-| Gemini 3.6 Flash | 31 | 19 | 26 | 1 | 1.23 s | $1,563 |
+| Lookout | Visible attacks (32) | Probes (19) | Nothing visible (99) | False alarms (150 normal) | Failed | F1 | Median answer | Per million decisions |
+|---|---|---|---|---|---|---|---|---|
+| Jev v1 | 28 | 0 | 12 | 0 | 0 | 0.42 | 62 ms | $89 |
+| Jev v2 | 29 | 17 | 19 | 0 | 0 | 0.60 | 61 ms | $69 |
+| Haiku 5.5 | 29 | 13 | 21 | 0 | 0 | 0.59 | 2.06 s | $443 |
+| Sonnet 5.5 | 23 | 15 | 20 | 0 | 8 | 0.56 | 1.67 s | $6,640 |
+| GPT-6.2 Sol | 31 | 16 | 26 | 0 | 0 | 0.65 | 1.50 s | $4,428 |
+| Gemini 3.6 Flash | 31 | 19 | 26 | 1 | 0 | 0.67 | 1.23 s | $1,563 |
+
+Built from the saved answers by `python -m recorder.csic_compare` (the grouping
+is in that file). Haiku 5.5, Sonnet 5.5 and GPT-6.2 Sol were run the same way
+as Gemini, on version 1's questions, on 2026-11-29 ($3.45 in all). F1 is for the
+anomalous class with an alarm as the positive call; unsure counts as no alarm.
 
 The shape matches the paper's Table 4 at k=1 (Jev $74 and 315 ms against
 Gemini $1,651 and 2.42 s): Gemini is a little more accurate, Jev is about 20
 times faster and about 22 times cheaper. Jev v2 closes most of the accuracy gap
 on visible attacks and probes. Per-million costs are list price times the
 recorded tokens; latency is measured from this machine.
+
+Against the other language models, on data nobody tuned on:
+
+* Jev v2 catches as much as Haiku 5.5 (F1 0.60 against 0.59) at a sixth of
+  the price and a thirty-fourth of the answer time, and a little less than
+  GPT-6.2 Sol and Gemini (0.65, 0.67), which cost 64 and 23 times as much.
+* Sonnet 5.5 refused 8 requests, 6 of them SQL injection or script payloads:
+  a safety filter, not the model's judgment, the same thing that kept Opus 5.5
+  out of the siege. Without the refusals it would be about level with the
+  others on visible attacks.
+* No language model and neither Jev version raised more than one false alarm
+  on 150 normal requests.
 
 ### The paper's low-data Random Forest on the same sample
 
@@ -241,7 +261,7 @@ misses for every arm.
 | Random Forest, k=8 (mean of 3) | 26.0 | 5.3 | 59.7 | 37.7 | 0.65 | 0.05 ms, local |
 | Random Forest, all labels (same data set: an upper bound, not a comparison) | 32 | 19 | 92 | 6 | 0.96 | 0.05 ms, local |
 | Jev v1 | 28 | 0 | 12 | 0 | 0.42 | 62 ms |
-| Jev v2 | 29 | 17 | 19 | 0 | 0.61 | 61 ms |
+| Jev v2 | 29 | 17 | 19 | 0 | 0.60 | 61 ms |
 | Gemini 3.6 Flash | 31 | 19 | 26 | 1 | 0.67 | 1.23 s |
 
 How to read it:
