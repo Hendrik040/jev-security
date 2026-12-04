@@ -730,6 +730,12 @@ def command(args) -> int:
         clients = live_clients(names)
     except ConfigError as error:
         raise Refused(str(error)) from None
+    asked_v2 = [client.name for client in clients if getattr(client, "questions", "v1") == "v2"]
+    if asked_v2:
+        raise Refused(
+            f"{', '.join(asked_v2)} is asked the version 2 questions, whose raw answers go into a sidecar file that "
+            "the live server does not write. Record it with `python -m recorder run` instead."
+        )
     unpriced = [client for client in clients if not client.fixture and not client.price.get("verified")]
     if unpriced:
         which = ", ".join(f"{client.name} (model id {client.model_id})" for client in unpriced)
@@ -758,7 +764,7 @@ def command(args) -> int:
             f"At the plan's estimate ({money(likely)} a visitor) the budget covers {visitors}. In the busiest "
             f"{args.timeout:g} s of the scenario {busiest} visitors can be out at once, which holds up to {money(held)} "
             "at the worst case"
-            + (f"; with a budget below that, visitors are held back in those moments." if budget < held else ".")
+            + ("; with a budget below that, visitors are held back in those moments." if budget < held else ".")
         )
     else:
         say("No budget: every lookout is a fixture, nothing is sent and nothing is spent.")

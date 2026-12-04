@@ -52,6 +52,28 @@ leaves it alone. If it is there and is not, byte for byte, what
 `questions_json()` writes today, the folder is refused like one with other
 questions.
 
+A round may hold lookouts asked different question sets. `jev-v2` is Jev asked
+the version 2 questions (`recorder/questions_v2.py`); its answer line keeps the
+format above, filled from the v2 truth table (`recorder/v2_line.py`), and each
+event also gets a sidecar line with the raw v2 answers:
+
+    <out>/<lookout>.v2.jsonl  one line per event: `v2_line.sidecar_row` plus
+                              questions_sha256 (the v2 hash) and scenario_sha256
+
+A round with a v2 lookout says so: meta.json gets `questions_v2_sha256` and each
+models[] entry `questions` ("v1" or "v2", and `v2_file` for a v2 lookout);
+questions.json gets a `jev_v2` block. A round without one keeps the format
+above byte for byte: an entry without `questions` was asked version 1.
+
+    python -m recorder run --models jev-v2 --out recordings/live/2026-12-03-jev-v2 \
+        --copy-from recordings/live/2026-11-29-sol --copy haiku-5.5,sonnet-5.5,sol-6.2
+
+`--copy-from` and `--copy` copy finished version 1 recordings byte for byte from
+another round of the same scenario and the same questions: the requests would
+be the same, so asking again would only spend money. Their meta.json entries
+keep their model id, settings and dates and gain `copied_from`. Nothing is
+asked of a copied lookout and no key is needed for it.
+
 Keys come from the environment. For a live lookout the env file (default
 `.env`) is read into the environment first; its values are never printed.
 """
@@ -68,10 +90,12 @@ from datetime import date, datetime
 from pathlib import Path
 
 from recorder import questions as wording
+from recorder import v2_line
 from recorder.clients import FAKE_NAMES, GEMINI_DEFAULT_MODEL, ConfigError, make_client
 from recorder.clients.base import ANSWER_KEYS, Client
 from recorder.prices import cost_usd
 from recorder.questions import jev_request, llm_prompt
+from recorder.questions_v2 import jev_request as jev_v2_request
 from recorder.scenario import Event, load_scenario
 
 DEFAULT_SCENARIO = "scenarios/siege-v1.jsonl"
@@ -160,7 +184,7 @@ def questions_sha256(events: list[Event]) -> str:
     return hashlib.sha256(json.dumps(sent).encode("utf-8")).hexdigest()
 
 
-def questions_json(asked: str) -> str:
+def questions_json(asked: str, asked_v2: str | None = None) -> str:
     """The text of questions.json: the wording behind the hash `asked`, for the page to show.
 
     The same wording always gives the same text: indent 2, the keys in this order, one newline
@@ -174,10 +198,12 @@ def questions_json(asked: str) -> str:
         "state_constants": {"shop": wording.SHOP, "facts_guide": wording.FACTS_GUIDE},
         "llm_system": wording.LLM_SYSTEM,
     }
+    if asked_v2 is not None:  # only a round with a v2 lookout: older rounds keep their bytes
+        doc["jev_v2"] = v2_line.questions_block(asked_v2)
     return json.dumps(doc, indent=2) + "\n"
 
 
-def _check_questions_file(out: Path, asked: str) -> None:
+def _check_questions_file(out: Path, asked: str, asked_v2: str | None = None) -> None:
     """Refuse a folder whose questions.json is not what would be written today. A missing one is fine."""
     path = out / "questions.json"
     if not path.exists():
@@ -186,7 +212,12 @@ def _check_questions_file(out: Path, asked: str) -> None:
         theirs = path.read_bytes()
     except OSError:
         raise Refused(f"{path} cannot be read. Choose another --out folder.") from None
-    if theirs != questions_json(asked).encode("utf-8"):
+    if theirs != questions_json(asked, asked_v2).encode("utf-8"):
+        if asked_v2 is not None and b'"jev_v2"' not in theirs:
+            raise Refused(
+                f"{path} has no version 2 questions: this round was recorded with version 1 alone, so a lookout asked "
+                "version 2 cannot join it. Choose another --out folder (--copy-from can bring the version 1 lookouts)."
+            )
         raise Refused(
             f"{path} is not what recorder/questions.py would write today, so it no longer says what the lookouts "
             "of this round were asked. If the file was changed by hand, delete it: the next run writes it again. "
@@ -194,11 +225,11 @@ def _check_questions_file(out: Path, asked: str) -> None:
         )
 
 
-def _write_questions_file(out: Path, asked: str) -> None:
+def _write_questions_file(out: Path, asked: str, asked_v2: str | None = None) -> None:
     """Write questions.json unless the round has it; `_check_questions_file` has already passed what is there."""
     path = out / "questions.json"
     if not path.exists():
-        path.write_text(questions_json(asked), encoding="utf-8", newline="\n")
+        path.write_text(questions_json(asked, asked_v2), encoding="utf-8", newline="\n")
 
 
 @dataclass
@@ -211,6 +242,17 @@ class Lookout:
     keep_bytes: int | None  # where to cut the file when its last line is torn, else None
     todo: list[Event]  # still to ask in this run, in scenario order
     written: int = 0  # lines this run has added to the file
+    side_path: Path | None = None  # a v2 lookout's sidecar, <name>.v2.jsonl
+    side_rows: list[dict] | None = None  # its lines that belong to a line of `rows`
+
+
+def _set_of(client) -> str:
+    """The question set a lookout is asked; a client that does not say is asked version 1."""
+    return getattr(client, "questions", "v1")
+
+
+def _is_v2(client) -> bool:
+    return _set_of(client) == "v2"
 
 
 def _read_recording(path: Path, client: Client, event_ids: set[str], sha: str) -> tuple[list[dict], int | None]:
@@ -248,6 +290,46 @@ def _read_recording(path: Path, client: Client, event_ids: set[str], sha: str) -
     return rows, (complete if complete < len(data) else None)
 
 
+def _read_sidecar(path: Path, done: set[str], event_ids: set[str], sha: str, asked_v2: str) -> list[dict]:
+    """The sidecar lines that belong to an answer line, checked like answer lines. A line for an event
+    with no answer line yet was written just before a crash; it is dropped, as a torn line is."""
+    rows, seen = [], set()
+    if path.is_file():
+        data = path.read_bytes()
+        for number, line in enumerate(data[: data.rfind(b"\n") + 1].decode("utf-8").splitlines(), start=1):
+            if not line.strip():
+                continue
+            where = f"{path}:{number}"
+            try:
+                row = json.loads(line)
+            except ValueError:
+                raise Refused(f"{where} is not valid JSON.") from None
+            if not isinstance(row, dict) or set(row) != set(v2_line.SIDECAR_LINE_KEYS):
+                raise Refused(f"{where} is not a sidecar line (it needs exactly the fields {', '.join(v2_line.SIDECAR_LINE_KEYS)}).")
+            event_id = row["event_id"]
+            if row["scenario_sha256"] != sha:
+                raise Refused(f"{where}: the answer for {event_id} was recorded from another scenario. Choose another --out folder.")
+            if row["questions_sha256"] != asked_v2:
+                raise Refused(
+                    f"{where}: the answer for {event_id} was given to other version 2 questions (sha256 "
+                    f"{row['questions_sha256']}, today's have {asked_v2}). Choose another --out folder."
+                )
+            if event_id not in event_ids:
+                raise Refused(f"{where}: {event_id} is not an event of the scenario.")
+            if event_id in seen:
+                raise Refused(f"{where}: {event_id} is answered twice in this file.")
+            seen.add(event_id)
+            if event_id in done:
+                rows.append(row)
+    lost = sorted(done - seen)
+    if lost:
+        raise Refused(
+            f"{path} has no line for {lost[0]} (and {len(lost) - 1} more), which has an answer line, so its version 2 "
+            "answers are lost. Delete those answer lines to ask them again, or choose another --out folder."
+        )
+    return rows
+
+
 def _read_meta(out: Path, sha: str) -> dict:
     path = out / "meta.json"
     if not path.is_file():
@@ -265,7 +347,7 @@ def _read_meta(out: Path, sha: str) -> dict:
     return meta
 
 
-def _check_asked_alike(out: Path, meta: dict, lookouts: list[Lookout], asked: str) -> None:
+def _check_asked_alike(out: Path, meta: dict, lookouts: list[Lookout], asked: str, asked_v2: str | None = None) -> None:
     """Refuse a folder whose answers were given to other questions, or with other call settings, than today's."""
     path = out / "meta.json"
     recorded = [lookout for lookout in lookouts if lookout.rows]
@@ -284,10 +366,24 @@ def _check_asked_alike(out: Path, meta: dict, lookouts: list[Lookout], asked: st
             f"({was}, today's have {asked}). Every lookout of a round gets the same questions: "
             "choose another --out folder."
         )
+    theirs_v2 = meta.get("questions_v2_sha256")
+    if asked_v2 is not None and theirs_v2 is not None and theirs_v2 != asked_v2:
+        raise Refused(
+            f"{path}: this round's version 2 lookouts were asked other version 2 questions than "
+            f"recorder/questions_v2.py asks now (sha256 {theirs_v2}, today's {asked_v2}). Choose another --out folder."
+        )
+    if theirs_v2 is None and any(_is_v2(lookout.client) for lookout in recorded):
+        raise Refused(f"{path} does not say which version 2 questions its version 2 answers were given to. Choose another --out folder.")
     entries = {model.get("name"): model for model in meta.get("models", []) if isinstance(model, dict)}
     for lookout in recorded:
         client = lookout.client
         entry = entries.get(client.name)
+        theirs_set = (entry or {}).get("questions", "v1")
+        if entry is not None and theirs_set != _set_of(client):
+            raise Refused(
+                f"{lookout.path} holds answers of the lookout {client.name} to the {theirs_set} questions, but it would "
+                f"now be asked the {_set_of(client)} questions. One recording holds one question set: choose another --out folder."
+            )
         if entry is None or entry.get("settings") != client.settings:
             was = "meta.json does not list it" if entry is None else f"it was recorded with the settings {entry.get('settings')!r}"
             raise Refused(
@@ -296,7 +392,9 @@ def _check_asked_alike(out: Path, meta: dict, lookouts: list[Lookout], asked: st
             )
 
 
-def _lookouts(clients: list[Client], events: list[Event], sha: str, out: Path | None, limit: int | None) -> list[Lookout]:
+def _lookouts(
+    clients: list[Client], events: list[Event], sha: str, out: Path | None, limit: int | None, asked_v2: str | None = None
+) -> list[Lookout]:
     event_ids = {event.id for event in events}
     found = []
     for client in clients:
@@ -304,7 +402,72 @@ def _lookouts(clients: list[Client], events: list[Event], sha: str, out: Path | 
         rows, keep_bytes = _read_recording(path, client, event_ids, sha) if path and path.is_file() else ([], None)
         done = {row["event_id"] for row in rows}
         todo = [event for event in events if event.id not in done]
-        found.append(Lookout(client, path, rows, keep_bytes, todo if limit is None else todo[:limit]))
+        lookout = Lookout(client, path, rows, keep_bytes, todo if limit is None else todo[:limit])
+        if _is_v2(client):
+            lookout.side_path = out / f"{client.name}.v2.jsonl" if out else None
+            lookout.side_rows = _read_sidecar(lookout.side_path, done, event_ids, sha, asked_v2) if out else []
+        found.append(lookout)
+    return found
+
+
+# --- copying finished lookouts from another round -------------------------------
+
+
+@dataclass
+class Copied:
+    """A finished version 1 recording taken byte for byte from another round."""
+
+    name: str
+    source: str  # that round's name, as meta.json's `round` gives it
+    source_path: Path
+    entry: dict  # its meta.json entry there
+    price: dict
+    rows: int
+
+
+class _AsRecorded:
+    """A lookout as another round's meta.json names it, for checking its lines. It is never asked."""
+
+    def __init__(self, entry: dict):
+        self.name, self.model_id = entry["name"], entry["model_id"]
+
+
+def _copies(source: Path, names: list[str], events: list[Event], sha: str, asked: str, out: Path | None) -> list[Copied]:
+    """Check every lookout to copy: same scenario, same questions, version 1, complete, one model. Refuses otherwise."""
+    meta_path = source / "meta.json"
+    try:
+        theirs = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Refused(f"{meta_path} cannot be read as JSON, so nothing can be copied from {source}.") from None
+    if not isinstance(theirs, dict) or theirs.get("scenario_sha256") != sha:
+        raise Refused(f"{source} was recorded from another scenario than this run's; its answers cannot be copied.")
+    if theirs.get("questions_sha256") != asked:
+        raise Refused(
+            f"{source} was recorded with other questions than recorder/questions.py asks now; copying its answers "
+            "would put answers to other questions into this round."
+        )
+    entries = {entry.get("name"): entry for entry in theirs.get("models", []) if isinstance(entry, dict)}
+    event_ids = {event.id for event in events}
+    found = []
+    for name in names:
+        entry = entries.get(name)
+        if entry is None:
+            raise Refused(f"{meta_path} lists no lookout {name!r}, so it cannot be copied.")
+        if entry.get("questions", "v1") != "v1":
+            raise Refused(f"{name} in {source} was asked the {entry.get('questions')} questions; only version 1 lookouts are copied.")
+        path = source / entry["file"]
+        if not path.is_file():
+            raise Refused(f"{path} is not there, so {name} cannot be copied.")
+        rows, torn = _read_recording(path, _AsRecorded(entry), event_ids, sha)
+        if torn is not None or len(rows) != len(events):
+            raise Refused(f"{path} does not answer every event of the scenario once, so {name} is not copied.")
+        target = out / entry["file"] if out else None
+        if target is not None and target.exists() and target.read_bytes() != path.read_bytes():
+            raise Refused(f"{target} is already in the round and is not the same as {path}. Choose another --out folder.")
+        price = (theirs.get("prices") or {}).get(name)
+        if not isinstance(price, dict):
+            raise Refused(f"{meta_path} gives no price for {name}, so its costs could not be shown.")
+        found.append(Copied(name, _round_name(source), path, dict(entry), price, len(rows)))
     return found
 
 
@@ -322,6 +485,8 @@ def _now() -> str:
 
 def _request_chars(client: Client, event: Event) -> int:
     """How much text one request carries: Jev's body, or system text, state and schema for a language model."""
+    if _is_v2(client):
+        return len(json.dumps(jev_v2_request(event)))
     if client.name == "jev":
         return len(json.dumps(jev_request(event)))
     prompt = llm_prompt(event)
@@ -448,7 +613,10 @@ def _round_name(out: Path) -> str:
     return out.name
 
 
-def _write_meta(out: Path, old: dict, scenario_file: str, sha: str, asked: str, lookouts: list[Lookout], now: str) -> None:
+def _write_meta(
+    out: Path, old: dict, scenario_file: str, sha: str, asked: str, lookouts: list[Lookout], now: str,
+    *, asked_v2: str | None = None, copied: list[Copied] = (),
+) -> None:
     """Write meta.json. Called before the first request and again when the run ends, so that a
     lookout's dates say when lines were written for it, not when somebody tried."""
     models = {model["name"]: model for model in old.get("models", [])}
@@ -465,12 +633,23 @@ def _write_meta(out: Path, old: dict, scenario_file: str, sha: str, asked: str, 
             "first_recorded": before.get("first_recorded") or (now if lookout.written else None),
             "last_recorded": now if lookout.written else before.get("last_recorded"),
         }
+        if asked_v2 is not None:
+            models[client.name]["questions"] = _set_of(client)
+            if _is_v2(client):
+                models[client.name]["v2_file"] = f"{client.name}.v2.jsonl"
         prices[client.name] = client.price
+    for copy in copied:
+        models[copy.name] = {**copy.entry, "questions": "v1", "copied_from": copy.source}
+        prices[copy.name] = copy.price
+    if asked_v2 is not None:  # a round with a v2 lookout names every lookout's question set
+        for entry in models.values():
+            entry.setdefault("questions", "v1")
     meta = {
         "round": _round_name(out),
         "scenario_file": scenario_file,
         "scenario_sha256": sha,
         "questions_sha256": asked,
+        **({"questions_v2_sha256": asked_v2} if asked_v2 is not None else {}),
         "created": old.get("created") or now,
         "models": list(models.values()),
         "prices": prices,
@@ -488,12 +667,23 @@ def _reached(row: dict) -> bool:
     return row["ok"] or row["error"] in MODEL_ERRORS
 
 
-def _record(lookout: Lookout, events: list[Event], sha: str, say) -> bool:
+def _write_lines(path: Path, rows: list[dict]) -> None:
+    scratch = path.with_name(path.name + ".tmp")
+    scratch.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+    os.replace(scratch, path)
+
+
+def _record(lookout: Lookout, events: list[Event], sha: str, say, asked_v2: str | None = None) -> bool:
     """Ask the lookout its remaining events, one line each. False when it had to stop early."""
     client, path, name = lookout.client, lookout.path, lookout.client.name
     if lookout.keep_bytes is not None:
         with path.open("r+b") as fh:
             fh.truncate(lookout.keep_bytes)
+    side_path = lookout.side_path
+    side_rows = list(lookout.side_rows or [])
+    side_fh = None
+    if side_path is not None:
+        _write_lines(side_path, side_rows)  # without torn lines and lines whose answer line never came
     rows, failures, stopped = list(lookout.rows), 0, []
     # A fixture calls nobody, so nothing about its setup can be wrong.
     reached = bool(client.fixture) or any(_reached(row) for row in rows)
@@ -501,8 +691,13 @@ def _record(lookout: Lookout, events: list[Event], sha: str, say) -> bool:
     asked = 0
     fh = None
 
-    def write(row: dict) -> None:
-        nonlocal fh
+    def write(row: dict, side: dict | None = None) -> None:
+        nonlocal fh, side_fh
+        if side is not None:  # first the sidecar: an answer line is never without its v2 answers
+            side_fh = side_fh or side_path.open("a", encoding="utf-8", newline="\n")
+            side_fh.write(json.dumps(side) + "\n")
+            side_fh.flush()
+            side_rows.append(side)
         fh = fh or path.open("a", encoding="utf-8", newline="\n")
         fh.write(json.dumps(row) + "\n")
         fh.flush()
@@ -514,17 +709,20 @@ def _record(lookout: Lookout, events: list[Event], sha: str, say) -> bool:
             answer = client.ask(event)
             asked += 1
             row = {**answer.to_json(), "model": client.model_id, "scenario_sha256": sha}
+            side = None
+            if side_path is not None:
+                side = {**client.sidecar_row(event, answer), "questions_sha256": asked_v2, "scenario_sha256": sha}
             if not reached and _refused(answer.error):
-                held.append(row)
+                held.append((row, side))
                 if len(held) >= SETUP_TRIES:
                     break
                 continue
             if not reached and _reached(row):
                 reached = True
-                for earlier in held:  # the lookout works, so these were refusals of single events
-                    write(earlier)
+                for earlier, earlier_side in held:  # the lookout works, so these were refusals of single events
+                    write(earlier, earlier_side)
                 held = []
-            write(row)
+            write(row, side)
             failures = 0 if answer.ok else failures + 1
             if failures >= MAX_FAILURES_IN_A_ROW:
                 stopped.append(
@@ -538,6 +736,9 @@ def _record(lookout: Lookout, events: list[Event], sha: str, say) -> bool:
     finally:
         if fh:
             fh.close()
+        if side_fh:
+            side_fh.close()
+    held = [row for row, _side in held]
     if held:
         words = ", ".join(sorted({row["error"] for row in held}))
         stopped.append(
@@ -550,9 +751,11 @@ def _record(lookout: Lookout, events: list[Event], sha: str, say) -> bool:
     order = {event.id: index for index, event in enumerate(events)}
     in_order = sorted(rows, key=lambda row: order[row["event_id"]])
     if in_order != rows:  # a hole was filled: put the file back into scenario order
-        scratch = path.with_name(path.name + ".tmp")
-        scratch.write_text("".join(json.dumps(row) + "\n" for row in in_order), encoding="utf-8", newline="\n")
-        os.replace(scratch, path)
+        _write_lines(path, in_order)
+    if side_path is not None:
+        side_in_order = sorted(side_rows, key=lambda row: order[row["event_id"]])
+        if side_in_order != side_rows:
+            _write_lines(side_path, side_in_order)
 
     errors: dict[str, int] = {}
     for row in rows[len(lookout.rows) :] + held:
@@ -597,6 +800,8 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--out", required=name == "run", help="round folder, e.g. recordings/live/2026-11-27; what is already there is kept"
         )
+        command.add_argument("--copy-from", help="another round of the same scenario and questions to copy finished lookouts from")
+        command.add_argument("--copy", help="lookouts to copy from --copy-from, comma-separated; nothing is asked of them")
         if name == "run":
             command.add_argument("--yes", action="store_true", help="confirm in advance instead of answering the yes question (also for live models)")
     from recorder import live
@@ -620,6 +825,13 @@ def _run(args, stdin) -> int:
         raise Refused(f"--models needs lookout names separated by commas, each once; got {args.models!r}.")
     if args.limit is not None and args.limit < 1:
         raise Refused("--limit needs a number of events, 1 or more.")
+    if bool(args.copy_from) != bool(args.copy):
+        raise Refused("--copy-from and --copy go together: the round to copy from, and the lookouts to copy.")
+    copy_names = [name.strip() for name in args.copy.split(",")] if args.copy else []
+    if not all(copy_names) or len(set(copy_names)) != len(copy_names):
+        raise Refused(f"--copy needs lookout names separated by commas, each once; got {args.copy!r}.")
+    if set(copy_names) & set(names):
+        raise Refused(f"{', '.join(sorted(set(copy_names) & set(names)))} is both asked (--models) and copied (--copy). Choose one.")
     if any(name not in FAKE_NAMES for name in names):
         load_env(args.env_file or DEFAULT_ENV_FILE)
 
@@ -642,11 +854,16 @@ def _run(args, stdin) -> int:
     out = Path(args.out) if args.out else None
     asked = questions_sha256(events)
     old_meta = _read_meta(out, sha) if out else {}
-    lookouts = _lookouts(clients, events, sha, out, args.limit)
+    has_v2 = any(_is_v2(client) for client in clients) or "questions_v2_sha256" in old_meta
+    asked_v2 = v2_line.questions_v2_sha256(events) if has_v2 else None
+    copied = _copies(Path(args.copy_from), copy_names, events, sha, asked, out) if copy_names else []
+    lookouts = _lookouts(clients, events, sha, out, args.limit, asked_v2)
     if out:
-        _check_asked_alike(out, old_meta, lookouts, asked)
-        _check_questions_file(out, asked)
+        _check_asked_alike(out, old_meta, lookouts, asked, asked_v2)
+        _check_questions_file(out, asked, asked_v2)
     say(describe(scenario_file, sha, events, lookouts, out))
+    for copy in copied:
+        say(f"{copy.name}: {copy.rows} answers copied from {copy.source_path} as they are; nothing is asked.")
     if args.command == "plan":
         return 0
 
@@ -674,15 +891,19 @@ def _run(args, stdin) -> int:
 
     out.mkdir(parents=True, exist_ok=True)
     now = _now()
-    _write_meta(out, old_meta, scenario_file, sha, asked, lookouts, now)
-    _write_questions_file(out, asked)
+    for copy in copied:
+        target = out / copy.entry["file"]
+        if not target.exists():
+            target.write_bytes(copy.source_path.read_bytes())
+    _write_meta(out, old_meta, scenario_file, sha, asked, lookouts, now, asked_v2=asked_v2, copied=copied)
+    _write_questions_file(out, asked, asked_v2)
     finished = True
     try:
         for lookout in lookouts:
             if lookout.todo:
-                finished = _record(lookout, events, sha, say) and finished
+                finished = _record(lookout, events, sha, say, asked_v2) and finished
     finally:  # also after Ctrl-C: the dates of the lookouts that got lines
-        _write_meta(out, old_meta, scenario_file, sha, asked, lookouts, now)
+        _write_meta(out, old_meta, scenario_file, sha, asked, lookouts, now, asked_v2=asked_v2, copied=copied)
     return 0 if finished else 1
 
 
