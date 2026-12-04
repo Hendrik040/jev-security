@@ -28,6 +28,21 @@
 //               with another hash describes other questions than the ones
 //               the answers on screen were given to, and the round is refused.
 //
+// Question sets. A round may hold lookouts asked different questions:
+// "v1" (recorder/questions.py, the four questions shared with the language
+// models) and "v2" (recorder/questions_v2.py, Jev's narrow questions and a
+// truth table). A meta.models[] entry without `questions` was asked v1, so the
+// rounds recorded before v2 load as they always did. A v2 lookout's answer
+// line has the usual format (the recorder filled it from the truth table);
+// beside it, meta.models[].v2_file holds one sidecar line per event with the
+// raw v2 answers: {event_id, values, probabilities, action, kind, rule,
+// entered_values, worded_counts, questions_sha256, scenario_sha256}. Each
+// sidecar line must carry the round's meta.questions_v2_sha256 and the
+// scenario's hash, and questions.json then needs a jev_v2 block with that
+// hash. buildRound returns them as v2ByModel: {[lookout]: {[eventId]: line}}.
+// Each lookouts[] entry also gets `questions` ("v1" | "v2"), `label` (the
+// name the page shows: "jev (questions v2)" for "jev-v2") and `copiedFrom`.
+//
 // Everything except loadRound works on texts, so it runs the same in the
 // browser and under node --test. Only loadRound fetches.
 //
@@ -96,6 +111,15 @@ const isUnpriced = (answer) =>
   answer?.ok === true && !(typeof answer.cost_usd === "number" && Number.isFinite(answer.cost_usd));
 
 const baseName = (path) => String(path).split(/[\\/]/).pop();
+
+const QUESTION_SETS = ["v1", "v2"];
+const questionSetOf = (model) => (model?.questions === undefined ? "v1" : model.questions);
+
+// The name the page shows for a lookout. A v2 lookout says so in plain words.
+export function labelFor(model) {
+  const name = String(model?.name ?? "");
+  return questionSetOf(model) === "v2" ? `${name.replace(/-v2$/, "")} (questions v2)` : name;
+}
 const isText = (value) => typeof value === "string" && value.trim() !== "";
 
 // What is wrong with meta.json itself, or null when it is usable.
@@ -119,6 +143,20 @@ function metaProblem(meta) {
     lookoutOfFile.set(file, model.name);
     if (typeof model.fixture !== "boolean") {
       return `meta.json does not say whether the lookout "${model.name}" is a fixture ("fixture": true or false).`;
+    }
+    if (!QUESTION_SETS.includes(questionSetOf(model))) {
+      return `meta.json says the lookout "${model.name}" was asked the questions "${model.questions}"; it knows only v1 and v2.`;
+    }
+    if (questionSetOf(model) === "v2") {
+      if (!isText(model.v2_file)) {
+        return `meta.json does not name the file with the version 2 answers of the lookout "${model.name}" (v2_file).`;
+      }
+      const sideFile = baseName(model.v2_file);
+      if (lookoutOfFile.has(sideFile)) return `meta.json gives the file ${sideFile} to two purposes.`;
+      lookoutOfFile.set(sideFile, model.name);
+      if (!isText(meta.questions_v2_sha256)) {
+        return `meta.json has a lookout asked version 2 ("${model.name}") but no questions_v2_sha256, so its answers cannot be checked.`;
+      }
     }
     if (!isText(model.model_id)) {
       return (
@@ -153,6 +191,16 @@ function questionsProblem(meta, questions) {
   const asked = questions.questions;
   if (asked === null || typeof asked !== "object" || Array.isArray(asked)) {
     return "questions.json lists no questions.";
+  }
+  if (meta.models.some((model) => questionSetOf(model) === "v2")) {
+    const block = questions.jev_v2;
+    const v2Pinned = hashOf(meta.questions_v2_sha256);
+    if (block === null || typeof block !== "object" || hashOf(block.questions_sha256) !== v2Pinned) {
+      return (
+        `questions.json does not hold the version 2 questions this round's v2 lookouts were asked: ` +
+        `meta.json expects questions_v2_sha256 ${v2Pinned}, the file has ${hashOf(block?.questions_sha256) ?? "none"}.`
+      );
+    }
   }
   return null;
 }
@@ -210,6 +258,7 @@ async function inspect(meta, scenarioText, recordings, questions = null) {
   // Every recording must answer exactly the scenario's events, once each.
   // Order is not checked: a resumed recorder run appends what was missing.
   const answersByModel = {};
+  const v2ByModel = {};
   const lookouts = [];
   const missing = [];
   for (const model of meta.models) {
@@ -267,9 +316,49 @@ async function inspect(meta, scenarioText, recordings, questions = null) {
     if (extra) return refuse(`${file} has an answer for event ${extra}, which is not in ${scenarioFile}.`);
     if (twice) return refuse(`${file} answers event ${twice} more than once.`);
 
+    // A v2 lookout's raw answers: one sidecar line per event, each pinned to
+    // this scenario and to the v2 questions the round names.
+    if (questionSetOf(model) === "v2") {
+      const sideFile = baseName(model.v2_file);
+      const sideText = recordings?.[model.v2_file];
+      if (typeof sideText !== "string") {
+        return refuse(`${sideFile} is not there: it holds the version 2 answers of the lookout "${model.name}".`);
+      }
+      let sides;
+      try {
+        sides = parseJsonl(sideText);
+      } catch (error) {
+        return refuse(`${sideFile}: ${error.message}.`);
+      }
+      const v2Pinned = hashOf(meta.questions_v2_sha256);
+      const notHere = firstAnswer(events, sides, (row) => hashOf(row.scenario_sha256) !== actual);
+      if (notHere) return refuse(`${sideFile} was not recorded from ${scenarioFile}: see its line for event ${notHere.event_id}.`);
+      const otherSet = firstAnswer(events, sides, (row) => hashOf(row.questions_sha256) !== v2Pinned);
+      if (otherSet) {
+        return refuse(
+          `${sideFile}: the answer for event ${otherSet.event_id} was given to other version 2 questions ` +
+            `(${hashOf(otherSet.questions_sha256) ?? "none named"}), meta.json says ${v2Pinned}.`,
+        );
+      }
+      const byEvent = {};
+      for (const row of sides) {
+        if (!isText(row.event_id) || !eventIds.has(row.event_id)) {
+          return refuse(`${sideFile} has a line for event ${row.event_id}, which is not in ${scenarioFile}.`);
+        }
+        if (Object.hasOwn(byEvent, row.event_id)) return refuse(`${sideFile} answers event ${row.event_id} more than once.`);
+        byEvent[row.event_id] = row;
+      }
+      const gap = events.find((event) => !Object.hasOwn(byEvent, event.id));
+      if (gap) return refuse(`${sideFile} has no line for event ${gap.id}, which is in ${scenarioFile}.`);
+      v2ByModel[model.name] = byEvent;
+    }
+
     answersByModel[model.name] = answers;
     lookouts.push({
       name: model.name,
+      label: labelFor(model),
+      questions: questionSetOf(model),
+      copiedFrom: isText(model.copied_from) ? model.copied_from : null,
       modelId: model.model_id ?? null,
       file,
       fixture: model.fixture,
@@ -291,7 +380,7 @@ async function inspect(meta, scenarioText, recordings, questions = null) {
     if (unfit) return refuse(unfit);
   }
 
-  return { ok: true, events, answersByModel, lookouts, missing, questions: wording };
+  return { ok: true, events, answersByModel, v2ByModel, lookouts, missing, questions: wording };
 }
 
 export async function checkRound(meta, scenarioText, recordings, questions = null) {
@@ -305,11 +394,12 @@ export async function checkRound(meta, scenarioText, recordings, questions = nul
 export async function buildRound(meta, scenarioText, recordings, config = CONFIG, questions = null) {
   const found = await inspect(meta, scenarioText, recordings, questions);
   if (!found.ok) throw new Error(found.message);
-  const { events, answersByModel, lookouts, missing } = found;
+  const { events, answersByModel, v2ByModel, lookouts, missing } = found;
   return {
     meta,
     events,
     answersByModel,
+    v2ByModel,
     round: resolve(events, answersByModel, config ?? CONFIG),
     lookouts,
     missing,
@@ -370,10 +460,12 @@ export async function loadRound(baseUrl, roundName, options = {}) {
   // Whatever path meta.json gives, the scenario is read from scenarios/ and
   // the recordings from this round's folder, by file name only.
   const scenarioUrl = `${base}/scenarios/${safeFile(meta.scenario_file, "the scenario")}`;
-  const lookoutFiles = meta.models.map((model) => ({
-    key: model.file,
-    url: `${roundUrl}/${safeFile(model.file, "the recording")}`,
-  }));
+  const lookoutFiles = meta.models.flatMap((model) => [
+    { key: model.file, url: `${roundUrl}/${safeFile(model.file, "the recording")}` },
+    ...(questionSetOf(model) === "v2"
+      ? [{ key: model.v2_file, url: `${roundUrl}/${safeFile(model.v2_file, "the version 2 answers")}` }]
+      : []),
+  ]);
 
   // The wording is only asked for when meta.json pins its hash: without the
   // pin nothing says the file belongs to these answers, so it is not shown.

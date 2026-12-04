@@ -405,6 +405,9 @@ test("a round with only one fixture lookout loads one castle, badged as a fixtur
   assert.deepEqual(loaded.lookouts, [
     {
       name: "fixture-steady",
+      label: "fixture-steady",
+      questions: "v1",
+      copiedFrom: null,
       modelId: "fake:steady",
       file: "fixture-steady.jsonl",
       fixture: true,
