@@ -95,6 +95,7 @@ CHARS_PER_TOKEN = 3
 # measured these yet; once a round has answers, their real counts are used.
 ASSUMED_OUTPUT_TOKENS = {
     "jev": 0,
+    "jev-v2": 0,
     "gemini-flash": 200,
     "opus-5.5": 1500,
     # Sonnet 5.5 thinks at effort high by default, Opus 5.5 and Haiku 5.5 at medium.

@@ -6,6 +6,7 @@
 Keys and model ids are read from the environment here and nowhere else:
 
     jev            TYPESAFE_API_KEY
+    jev-v2         TYPESAFE_API_KEY (Jev asked the version 2 questions, recorder/questions_v2.py)
     gemini-flash   GEMINI_API_KEY or GOOGLE_API_KEY, SIEGE_GEMINI_MODEL (default gemini-3.6-flash)
     opus-5.5       ANTHROPIC_API_KEY
     sonnet-5.5     ANTHROPIC_API_KEY
@@ -25,7 +26,7 @@ from recorder.clients.base import Answer, Client, ConfigError
 from recorder.clients.fake import PROFILES, FakeClient
 from recorder.prices import PRICES
 
-CLIENT_NAMES = ("jev", "gemini-flash", "opus-5.5", "sonnet-5.5", "haiku-5.5", "terra-medium", "sol-6.2")
+CLIENT_NAMES = ("jev", "jev-v2", "gemini-flash", "opus-5.5", "sonnet-5.5", "haiku-5.5", "terra-medium", "sol-6.2")
 FAKE_NAMES = tuple(f"fake:{profile}" for profile in PROFILES)
 
 # Listed on Google's price page on 2026-11-27. Not yet confirmed by a call.
@@ -59,6 +60,10 @@ def make_client(name: str) -> Client:
         from recorder.clients.jev import JevClient
 
         return JevClient(_key("TYPESAFE_API_KEY", name))
+    if name == "jev-v2":
+        from recorder.clients.jev_v2 import JevV2Client
+
+        return JevV2Client(_key("TYPESAFE_API_KEY", name))
     if name == "gemini-flash":
         from recorder.clients.gemini import GeminiClient
 

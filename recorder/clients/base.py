@@ -198,6 +198,7 @@ class LookoutClient:
     fixture = False
     settings: dict = {}  # a subclass names what it sets on the call; never changed in place
     whole_severity = True  # a language model names one level; Jev's score question returns an expected level
+    questions = "v1"  # which question set the lookout is asked: "v1" (recorder.questions) or "v2" (questions_v2)
 
     def __init__(self, price: dict, *, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.perf_counter):
         self.price = price

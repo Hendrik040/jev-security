@@ -23,6 +23,7 @@ class JevClient(LookoutClient):
     model_id = JEV_MODEL
     settings: dict = {}  # everything Jev is sent, the pinned model included, is in `jev_request`
     whole_severity = False
+    questions = "v1"
 
     def __init__(self, api_key: str, *, transport=None, **timing):
         super().__init__(price_for(self.model_id), **timing)
@@ -35,8 +36,8 @@ class JevClient(LookoutClient):
             transport=transport,
         )
 
-    def _call(self, event: Event) -> Reply:
-        body = jev_request(event)
+    def _ask_jev(self, body: dict):
+        """One SDK call with `body`; the response, or `CallFailed` with a short word."""
         try:
             response = self._sdk.system_one(body["state"], body["questions"], model=body["model"])
         except typesafe_sdk.TypeSafeAPITimeoutError:
@@ -47,6 +48,10 @@ class JevClient(LookoutClient):
             raise CallFailed("invalid answer") from None
         except typesafe_sdk.TypeSafeAPIError as error:
             raise http_failure(error.status, error.headers) from None
+        return response
+
+    def _call(self, event: Event) -> Reply:
+        response = self._ask_jev(jev_request(event))
 
         def said(question: str, field: str):
             return getattr(response.answers.get(question), field, None)

@@ -68,6 +68,7 @@ assert tuple(_HARM) == tuple(_MIXED_UP) == KINDS
 class FakeClient:
     fixture = True
     settings: dict = {}  # a fake calls nobody
+    questions = "v1"
 
     def __init__(self, profile: str, *, sleep: Callable[[float], None] | None = None):
         self.profile = PROFILES[profile]

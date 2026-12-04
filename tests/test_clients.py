@@ -810,7 +810,7 @@ def test_claude_prices_are_the_listed_ones():
 
 
 def test_client_names():
-    assert CLIENT_NAMES == ("jev", "gemini-flash", "opus-5.5", "sonnet-5.5", "haiku-5.5", "terra-medium", "sol-6.2")
+    assert CLIENT_NAMES == ("jev", "jev-v2", "gemini-flash", "opus-5.5", "sonnet-5.5", "haiku-5.5", "terra-medium", "sol-6.2")
     assert FAKE_NAMES == ("fake:steady", "fake:slow", "fake:sloppy", "fake:pricey")
     with pytest.raises(ConfigError, match="fake:steady"):
         make_client("fake")
@@ -825,7 +825,7 @@ def test_real_clients_are_built_from_the_environment_only(monkeypatch):
     built = {name: make_client(name) for name in CLIENT_NAMES}
     assert {name: client.name for name, client in built.items()} == {name: name for name in CLIENT_NAMES}
     assert [client.model_id for client in built.values()] == [
-        "jev-1.14.0", "gemini-3.6-flash", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-6.1-terra", "gpt-6.2-sol",
+        "jev-1.14.0", "jev-1.14.0", "gemini-3.6-flash", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-6.1-terra", "gpt-6.2-sol",
     ]  # fmt: skip
     for client in built.values():
         assert client.fixture is False and KEY not in repr(client)
