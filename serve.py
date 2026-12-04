@@ -1,6 +1,6 @@
 """Static server for the siege page. Standard library only.
 
-    python serve.py        then open http://127.0.0.1:8770/siege/?round=fixture
+    python serve.py        then open http://127.0.0.1:8771/siege/?round=fixture
 
 It serves three folders of this repo and nothing else:
 
@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 HOST = "127.0.0.1"
-PORT = 8770
+PORT = 8771
 ROOT = Path(__file__).resolve().parent
 SERVED = ("siege", "scenarios", "recordings")
 LOCAL_NAMES = ("127.0.0.1", "localhost")

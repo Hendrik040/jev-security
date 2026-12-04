@@ -91,9 +91,9 @@ after(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
-test("serve.py binds 127.0.0.1:8770 by default, and the test server is on loopback too", () => {
+test("serve.py binds 127.0.0.1:8771 by default, and the test server is on loopback too", () => {
   assert.equal(constants.HOST, "127.0.0.1");
-  assert.equal(constants.PORT, 8770);
+  assert.equal(constants.PORT, 8771);
   assert.equal(constants.bound, "127.0.0.1");
 });
 
