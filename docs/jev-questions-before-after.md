@@ -85,7 +85,7 @@ wrote (`"about what an office behind one address sends"`), never as numbers.
 Site-wide counts are left out entirely: a sale and a flood share them, so they
 only mislead.
 
-**Jev answers seven narrow nouls and one choice about the request itself**, in
+**Jev answers six narrow nouls, one choice and one score about the request itself**, in
 one call over one state:
 
 | Question | Type |
