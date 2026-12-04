@@ -249,7 +249,8 @@ function showReport(eventId, castle, side = true) {
       tab.dataset.out = "1";
       tab.title = "this castle had fallen before this visitor came";
     }
-    tab.textContent = name;
+    tab.textContent = loaded.lookouts.find((lookout) => lookout.name === name)?.label ?? name;
+    tab.dataset.lookout = name;
     tab.addEventListener("click", (event) => {
       if (event.detail > 0) tab.blur();
       if (name !== picked?.castle) showReport(eventId, name, false);
@@ -350,7 +351,7 @@ if (askedClick) {
     const rect = canvas.getBoundingClientRect();
     canvas.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: rect.left + (sx + 0.5) * scale, clientY: rect.top + (sy + 0.5) * scale, detail: 1 }));
     const tab = query.get("tab");
-    if (tab && picked) [...drawerBox.querySelectorAll(".drawer-tab")].find((b) => b.textContent === tab)?.click();
+    if (tab && picked) [...drawerBox.querySelectorAll(".drawer-tab")].find((b) => b.dataset.lookout === tab || b.textContent === tab)?.click();
     render();
   }
 }

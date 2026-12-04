@@ -139,7 +139,10 @@ test("the model has the five sections in the order the panel shows them", () => 
   const model = reportOf(PAIRS[0]);
   assert.deepEqual(Object.keys(model).filter((key) => SECTIONS.includes(key)), SECTIONS);
   assert.equal(model.eventId, PAIRS[0].event.id);
-  assert.deepEqual(model.lookout, { name: "fixture-steady", modelId: "fake:steady", fixture: true, badge: "fixture, not a model" });
+  assert.deepEqual(model.lookout, {
+    name: "fixture-steady", label: "fixture-steady", questions: "v1", copiedFrom: null,
+    modelId: "fake:steady", fixture: true, badge: "fixture, not a model",
+  });
   assert.equal(model.questionsMissing, false);
   assert.equal(model.looked, true);
 });
@@ -1092,7 +1095,7 @@ test("summarise: one entry per lookout, in the board's order, measured from the 
   // Counted with grep in the recording files: 5 lines with "ok": false, all in fixture-slow.
   assert.deepEqual(summary.map((entry) => entry.failedCalls), [0, 5, 0, 0]);
   assert.deepEqual(Object.keys(summary[0]), [
-    "name", "modelId", "fixture", "badge", "looks", "answered", "failedCalls", "medianLatencyS",
+    "name", "label", "questions", "copiedFrom", "modelId", "fixture", "badge", "looks", "answered", "failedCalls", "medianLatencyS",
     "totalCostUsd", "costPerLookUsd", "costPerMillionUsd", "unpricedLooks", "final", "stats", "game",
   ]);
 });

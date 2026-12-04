@@ -9,6 +9,16 @@
 //   table     the truth table, with the row that fired and the unsure middle
 //   happened  what came of it at this castle
 //
+// A lookout asked the version 2 questions (load.js: lookout.questions "v2")
+// was not asked the four questions and was not decided by the if-code above:
+// Jev answered seven narrow questions and a truth table decided. Its report
+// shows that instead: the v2 cards with the values from its sidecar line, the
+// code facts the questions were asked over (the counts in words and the
+// entered values, with the numbers and thresholds code compared), and the v2
+// truth table with the row that fired. Its answer line was filled from that
+// table, so decide() of rules.js on it takes the same branch; `action` is
+// still decide()'s.
+//
 // Nothing here touches a DOM. buildReport() returns plain data; renderReport()
 // and renderClosing() return HTML strings; summarise() measures a recording
 // and, apart from it, what each castle met in the round played from it.
@@ -627,12 +637,161 @@ function lookoutOf(lookout) {
   const name = own(lookout, "name");
   const modelId = own(lookout, "modelId");
   const badge = own(lookout, "badge");
+  const label = own(lookout, "label");
+  const copiedFrom = own(lookout, "copiedFrom");
   return {
     name: typeof name === "string" ? name : "",
+    label: isText(label) ? label : typeof name === "string" ? name : "",
+    questions: own(lookout, "questions") === "v2" ? "v2" : "v1",
+    copiedFrom: isText(copiedFrom) ? copiedFrom : null,
     modelId: typeof modelId === "string" ? modelId : null,
     fixture,
     badge: fixture ? FIXTURE_BADGE : isText(badge) ? badge : "recorded, date unknown",
   };
+}
+
+// ------------------------------------------------------------ version 2
+
+// The castle id the v2 choice option stands for, from questions.json.
+const v2KindOf = (block, option) => {
+  const kind = own(own(block, "code_kinds"), option);
+  return typeof kind === "string" ? kind : null;
+};
+
+function v2Shown(type, value, block, thresholds) {
+  if (value === null || value === undefined) return { text: "no value", cut: false };
+  if (type === "choice") {
+    const name = castOf(v2KindOf(block, value))?.name ?? null;
+    return { text: name === null ? plain(value) : `${plain(value)} (${name})`, cut: false };
+  }
+  return recordedDigits(value, linesFor(value, thresholds)) ?? { text: plain(value), cut: false };
+}
+
+function v2Cards(side, block, failure, thresholds) {
+  const asked = own(block, "questions");
+  if (!isObject(asked)) return [];
+  const values = own(side, "values");
+  const probabilities = own(side, "probabilities");
+  return Object.keys(asked).map((id) => {
+    const question = own(asked, id);
+    const type = typeof own(question, "type") === "string" ? question.type : null;
+    const instructions = own(question, "instructions");
+    const value = failure === null ? (own(values, id) ?? null) : null;
+    const criteria = own(question, "criteria");
+    let rows;
+    if (type === "choice" && isObject(criteria)) {
+      rows = Object.entries(criteria).map(([option, text]) => {
+        const kind = v2KindOf(block, option);
+        return { label: option, text: plain(text), picked: value === option, kind, name: castOf(kind)?.name ?? null };
+      });
+    } else {
+      rows = criteriaRows(type, criteria, value, null);
+    }
+    const probs = failure === null && type === "choice" && isObject(own(probabilities, id)) ? probabilities[id] : null;
+    const top =
+      probs === null
+        ? null
+        : Object.entries(probs)
+            .map(([option, p], index) => ({ option, p, index }))
+            .sort((a, b) => (isNumber(b.p) ? b.p : -1) - (isNumber(a.p) ? a.p : -1) || a.index - b.index)
+            .map(({ option, p }) => {
+              const kind = v2KindOf(block, option);
+              return { kind, option, name: castOf(kind)?.name ?? null, p, shown: recordedDigits(p)?.text ?? plain(p) };
+            });
+    const shown = failure === null ? v2Shown(type, value, block, thresholds) : { text: failure, cut: false };
+    return {
+      id,
+      type,
+      instructions: typeof instructions === "string" ? instructions : null,
+      criteria: rows,
+      answer: value,
+      shown: shown.text,
+      cut: shown.cut || (top !== null && top.some((entry) => recordedDigits(entry.p)?.cut === true)),
+      probs,
+      top,
+      failed: failure !== null,
+    };
+  });
+}
+
+const hasCookie = (record) =>
+  Object.entries(isObject(own(record, "headers")) ? record.headers : {}).some(
+    ([name, value]) => name.toLowerCase() === "cookie" && isText(value),
+  );
+
+function v2CodeFacts(event, side, block) {
+  const limits = own(block, "thresholds");
+  const facts = own(event, "facts");
+  const fact = (name) => plain(own(facts, name));
+  const above = (name) => (isNumber(own(limits, name)) ? fmtNum(limits[name]) : "its threshold");
+  const entered = own(side, "entered_values");
+  return {
+    counts: Object.entries(isObject(own(side, "worded_counts")) ? side.worded_counts : {}).map(([label, value]) => ({
+      label,
+      value: plain(value),
+    })),
+    entered: Object.entries(isObject(entered) ? entered : {}).map(([label, value]) => ({ label, value: plain(value) })),
+    numbers: [
+      {
+        label: "requests_from_source_10s",
+        value: fact("requests_from_source_10s"),
+        note: `Code rings the bell for a ram above ${above("source_flood_requests_10s")}.`,
+      },
+      {
+        label: "failed_logins_60s",
+        value: fact("failed_logins_60s"),
+        note: `Code rings the bell for knights above ${above("failed_logins_run_60s")}.`,
+      },
+      {
+        label: "session_origin_changed",
+        value: fact("session_origin_changed"),
+        note: "Only when true may the impostor row ring the bell.",
+      },
+      {
+        label: "cookie sent",
+        value: hasCookie(own(event, "record")) ? "yes" : "no",
+        note: "Only a request with no cookie and with entered values may ring the bell for a swarm.",
+      },
+    ],
+  };
+}
+
+const V2_THEN = {
+  alarm: "send the counter, squads by severity",
+  unsure: "one scout goes to look",
+  pass: "let through",
+  silent: "nobody is sent; never read as a no",
+};
+
+// Which row of the v2 truth table the sidecar's rule is. An unsure rule names
+// the row in the band ("non_public between 0.3 and 0.7"); the table has one row for all four.
+function v2RowRule(rule, action) {
+  if (action === "unsure") return "between 0.3 and 0.7";
+  return rule;
+}
+
+function v2Table(block, side, looked) {
+  const fired = looked && isObject(side) ? v2RowRule(own(side, "rule"), own(side, "action")) : null;
+  return list(own(block, "truth_table"))
+    .filter(isObject)
+    .map((row) => {
+      const action = own(row, "action");
+      const kind = own(row, "kind");
+      const castle = castOf(kind)?.name ?? null;
+      const label =
+        action === "alarm" ? (castle !== null ? `alarm: ${castle}` : kind === "code_kind" ? "alarm: by code_kind" : "alarm") : plain(action);
+      return {
+        id: typeof action === "string" ? action : "other",
+        rule: plain(own(row, "rule")),
+        label,
+        when: plain(own(row, "words")),
+        then: own(V2_THEN, action) ?? "",
+        action,
+        middle: action === "unsure",
+        codeOnly: own(row, "asks_model") === false,
+        active: fired !== null && own(row, "rule") === fired,
+      };
+    });
 }
 
 // Report =
@@ -653,7 +812,7 @@ function lookoutOf(lookout) {
 //     table:    [{id, label, when, then, action, middle, active}]
 //     happened: {result, sentence, why, sent, unpaid, squad, latencyS, costUsd, costGold, lookPaid,
 //                goldDelta, wallDelta, kingDelta, truth: {label, name, real, family, attack}, rows} }
-export function buildReport({ event, answer, outcome, lookout, questions, config = CONFIG } = {}) {
+export function buildReport({ event, answer, outcome, lookout, questions, config = CONFIG, v2 = null } = {}) {
   const thresholds = {
     alarm: isNumber(config?.thresholds?.alarm) ? config.thresholds.alarm : CONFIG.thresholds.alarm,
     unsure: isNumber(config?.thresholds?.unsure) ? config.thresholds.unsure : CONFIG.thresholds.unsure,
@@ -671,11 +830,37 @@ export function buildReport({ event, answer, outcome, lookout, questions, config
   const row = rowOf(answer, thresholds, decision);
 
   const id = own(event, "id");
+  const shownLookout = lookoutOf(lookout);
+  const block = own(questions, "jev_v2");
+  if (shownLookout.questions === "v2" && isObject(v2) && isObject(block)) {
+    const seen = buildSeen(event, wording);
+    return {
+      eventId: typeof id === "string" ? id : "",
+      wave: own(event, "wave") ?? null,
+      t: own(event, "t") ?? null,
+      lookout: shownLookout,
+      questionSet: "v2",
+      looked,
+      failed: callFailed,
+      error,
+      questionsMissing: false,
+      action: looked ? decision.action : null,
+      row: looked ? decision.action : null,
+      fired: looked ? plain(own(v2, "rule")) : null,
+      seen: { ...seen, facts: [], v2: true },
+      cards: looked ? v2Cards(v2, block, error, thresholds) : [],
+      code: [],
+      codeFacts: v2CodeFacts(event, v2, block),
+      table: v2Table(block, v2, looked),
+      happened: buildHappened(event, answer, outcome, config),
+    };
+  }
   return {
     eventId: typeof id === "string" ? id : "",
     wave: own(event, "wave") ?? null,
     t: own(event, "t") ?? null,
-    lookout: lookoutOf(lookout),
+    lookout: shownLookout,
+    questionSet: "v1",
     looked,
     failed: callFailed,
     error,
@@ -685,6 +870,7 @@ export function buildReport({ event, answer, outcome, lookout, questions, config
     seen: buildSeen(event, wording),
     cards: looked ? buildCards(answer, asked, wording, error, thresholds) : [],
     code: buildCode(answer, thresholds, decision),
+    codeFacts: null,
     table: buildTable(thresholds, row),
     happened: buildHappened(event, answer, outcome, config),
   };
@@ -702,7 +888,8 @@ export function reportFor(loaded, lookoutName, eventId, { round = loaded.round, 
   const answer = answers.find((candidate) => candidate?.event_id === eventId);
   const outcome =
     list(round?.timeline).find((candidate) => candidate.model === lookoutName && candidate.eventId === eventId) ?? null;
-  return buildReport({ event, answer, outcome, lookout, questions: loaded.questions ?? null, config });
+  const v2 = own(own(loaded.v2ByModel, lookoutName), eventId) ?? null;
+  return buildReport({ event, answer, outcome, lookout, questions: loaded.questions ?? null, config, v2 });
 }
 
 // ------------------------------------------------------------- renderReport
@@ -754,7 +941,80 @@ function renderSeen(model) {
           el("p", { class: "hint" }, "Told to the lookout with every visitor:"),
           rowsBlock("shop", seen.shop),
         ),
-    el("p", { class: "hint" }, "Facts are counted by code. The truth label is not part of what the lookout gets."),
+    el(
+      "p",
+      { class: "hint" },
+      seen.v2
+        ? "Jev was given the request, the values entered in it and the counts in words, never the numbers (see what code counted). The truth label is not part of what it gets."
+        : "Facts are counted by code. The truth label is not part of what the lookout gets.",
+    ),
+  );
+}
+
+function renderCodeFacts(model) {
+  const facts = model.codeFacts;
+  return el(
+    "section",
+    { class: "report-code-facts", "data-section": "code-facts" },
+    el("h4", { class: "section-title" }, "What code counted"),
+    el("p", { class: "hint" }, "The counts, as code worded them for Jev:"),
+    rowsBlock("v2-counts", list(facts.counts)),
+    el("p", { class: "hint" }, "The values entered in the request, as code pulled them out:"),
+    list(facts.entered).length === 0
+      ? el("p", { class: "hint v2-none" }, "None: the request carries no query, form or JSON values.")
+      : rowsBlock("v2-entered", facts.entered),
+    el("p", { class: "hint" }, "The numbers code compared itself, which Jev never saw:"),
+    el(
+      "dl",
+      { class: "rows facts v2-numbers" },
+      list(facts.numbers).map((fact) =>
+        el(
+          "div",
+          { class: "row" },
+          el("dt", { class: "row-label" }, fact.label),
+          el("dd", { class: "row-value" }, fact.value),
+          el("dd", { class: "fact-meaning" }, fact.note),
+        ),
+      ),
+    ),
+  );
+}
+
+function renderV2Table(model) {
+  return el(
+    "section",
+    { class: "report-table", "data-section": "table" },
+    el("h4", { class: "section-title" }, "The version 2 truth table"),
+    el(
+      "p",
+      { class: "hint" },
+      "Read from the top: the first row that holds decides. The first two rows are code alone and ask Jev nothing.",
+    ),
+    el(
+      "table",
+      { class: "truth-table v2-table" },
+      el("thead", null, el("tr", null, el("th", null, "row"), el("th", null, "when"), el("th", null, "then"))),
+      el(
+        "tbody",
+        null,
+        list(model.table).map((row) =>
+          el(
+            "tr",
+            {
+              class: "truth-row",
+              "data-row": ROWS.has(row.id) ? row.id : "other",
+              "data-active": flag(row.active),
+              "data-middle": flag(row.middle),
+              "data-code-only": flag(row.codeOnly),
+            },
+            el("td", { class: "truth-label" }, row.label),
+            el("td", { class: "truth-when" }, row.when),
+            el("td", { class: "truth-then" }, row.then),
+          ),
+        ),
+      ),
+    ),
+    model.fired === null ? null : el("p", { class: "v2-fired" }, "The row that fired: ", el("span", { class: "v2-rule" }, model.fired)),
   );
 }
 
@@ -812,7 +1072,11 @@ function renderCard(card, index) {
 }
 
 function renderCards(model) {
-  const title = el("h4", { class: "section-title" }, "The typed questions, with the recorded answers");
+  const title = el(
+    "h4",
+    { class: "section-title" },
+    model.questionSet === "v2" ? "The version 2 questions, with Jev's answers" : "The typed questions, with the recorded answers",
+  );
   let body;
   if (!model.looked) {
     body = el("p", { class: "hint" }, "No questions were asked: the castle did not look at this visitor.");
@@ -933,15 +1197,15 @@ export function renderReport(model) {
         "Visitor ",
         el("span", { class: "event-id" }, model.eventId),
         " at ",
-        el("span", { class: "lookout-name" }, lookout.name),
+        el("span", { class: "lookout-name" }, lookout.label ?? lookout.name),
       ),
       el("p", { class: "badge", "data-fixture": flag(lookout.fixture) }, lookout.badge),
       lookout.modelId === null ? null : el("p", { class: "model-id" }, lookout.modelId),
     ),
     renderSeen(model),
     renderCards(model),
-    renderCode(model),
-    renderTable(model),
+    model.questionSet === "v2" ? renderCodeFacts(model) : renderCode(model),
+    model.questionSet === "v2" ? renderV2Table(model) : renderTable(model),
     renderHappened(model),
   ).html;
 }
@@ -1060,6 +1324,9 @@ export function summarise(loaded, { round = loaded?.round } = {}) {
     const shown = lookoutOf(lookout);
     return {
       name: shown.name,
+      label: shown.label,
+      questions: shown.questions,
+      copiedFrom: shown.copiedFrom,
       modelId: shown.modelId,
       fixture: shown.fixture,
       badge: shown.badge,
@@ -1182,7 +1449,7 @@ function renderOwn(summary, meta, latencyScale, config) {
     el(
       "td",
       { class: "own-lookout" },
-      el("span", { class: "lookout-name" }, plain(entry.name)),
+      el("span", { class: "lookout-name" }, lookoutOf(entry).label),
       " ",
       el("span", { class: "badge", "data-fixture": flag(entry.fixture !== false) }, lookoutOf(entry).badge),
       isText(entry.modelId) ? [" ", el("span", { class: "model-id" }, entry.modelId)] : null,
@@ -1230,6 +1497,17 @@ function renderOwn(summary, meta, latencyScale, config) {
     allFixtures
       ? el("p", { class: "own-fixtures" }, "Every lookout of this round is a fixture, not a model: these numbers say nothing about any model.")
       : null,
+    // From docs/siege-data-audit.md: version 2 was tuned on this scenario, the other lookouts' questions never were.
+    entries
+      .filter((entry) => lookoutOf(entry).questions === "v2")
+      .map((entry) =>
+        el(
+          "p",
+          { class: "own-tuned" },
+          `${lookoutOf(entry).label} was asked questions that were tuned on this scenario, while the other lookouts' questions never were, so its numbers here are not a fair comparison.`,
+        ),
+      ),
+    copiedNote(entries),
 
     el(
       "h4",
@@ -1337,7 +1615,7 @@ function renderOwn(summary, meta, latencyScale, config) {
             return el(
               "li",
               { class: "own-fall" },
-              el("span", { class: "lookout-name" }, plain(entry.name)),
+              el("span", { class: "lookout-name" }, lookoutOf(entry).label),
               " fell at visitor ",
               el("span", { class: "event-id" }, plain(game.fellAt.eventId)),
               `, number ${count(game.faced)} of ${count(game.visitors)}. `,
@@ -1347,6 +1625,25 @@ function renderOwn(summary, meta, latencyScale, config) {
             );
           }),
         ),
+  );
+}
+
+// "haiku-5.5, sonnet-5.5 and sol-6.2 were copied from round ...": one sentence per source round.
+function copiedNote(entries) {
+  const bySource = new Map();
+  for (const entry of entries) {
+    const shown = lookoutOf(entry);
+    if (shown.copiedFrom === null) continue;
+    if (!bySource.has(shown.copiedFrom)) bySource.set(shown.copiedFrom, []);
+    bySource.get(shown.copiedFrom).push(shown.label);
+  }
+  const names = (all) => (all.length === 1 ? all[0] : `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`);
+  return [...bySource].map(([source, all]) =>
+    el(
+      "p",
+      { class: "own-copied" },
+      `The answers of ${names(all)} were copied from round ${source}: the same scenario and the same questions, recorded on the day their badge names.`,
+    ),
   );
 }
 

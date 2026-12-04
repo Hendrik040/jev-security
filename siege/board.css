@@ -693,7 +693,7 @@ canvas.stage {
   text-align: center;
   letter-spacing: 0;
 }
-.report-seen[data-section], .report-cards[data-section], .report-code[data-section],
+.report-seen[data-section], .report-cards[data-section], .report-code[data-section], .report-code-facts[data-section],
 .report-table[data-section], .report-happened[data-section] { scroll-margin-top: calc(var(--drawer-head, 100px) + 10px); }
 
 /* Label and value, row by row. Values are attack strings: they wrap anywhere
@@ -932,6 +932,13 @@ canvas.stage {
   background-image: repeating-linear-gradient(135deg, var(--ink) 0 2px, transparent 2px 6px);
 }
 .report .truth-row[data-row="other"] { font-style: italic; }
+/* Version 2: its rows are sentences, and the two code rules ask Jev nothing. */
+.report .v2-table .truth-when { font-family: var(--font-head); font-size: 14px; line-height: 1.35; }
+.report .v2-table .truth-row[data-code-only="true"] .truth-label { text-decoration: underline dotted; text-underline-offset: 4px; }
+.report .v2-fired { margin-top: 10px; font-size: 14px; color: var(--paper); }
+.report .v2-rule { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
+.report .rows.v2-counts .row-value, .report .rows.v2-entered .row-value { font-size: 14px; }
+.report .rows.v2-counts, .report .rows.v2-entered { margin-bottom: 6px; }
 
 /* What came of it. */
 .report .result {
@@ -1020,6 +1027,18 @@ canvas.stage {
   font-weight: 600;
   line-height: 1.3;
 }
+
+/* Said as loudly: a lookout whose questions were tuned on this very scenario. */
+.closing .own-tuned {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-left: 5px solid var(--paper);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.closing .own-copied { margin-top: 8px; font-size: 14px; line-height: 1.4; color: var(--mute); }
 
 /* The latency dial was turned: the game's tables are a round played again. */
 .closing .own-dial {

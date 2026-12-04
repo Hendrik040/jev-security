@@ -25,7 +25,8 @@
 //            again (the speed dial), as with report.js reportFor().
 //
 //   row = {
-//     name, modelId, fixture, badge   the lookout, from loaded.lookouts. A
+//     name, label, modelId, fixture, badge   the lookout, from loaded.lookouts
+//                        (label: the name shown, "jev (questions v2)"). A
 //                        lookout that is not plainly a recording
 //                        (fixture: false) is badged "fixture, not a model".
 //     alive              frame.castles[name].alive
@@ -222,6 +223,8 @@ export function scoreModel(frame, loaded, { latencyScale, config = CONFIG, round
     const stats = isObject(shownCastle.stats) ? shownCastle.stats : {};
     return {
       name: typeof lookout.name === "string" ? lookout.name : "",
+      // what the plate and the scoreboard call it: "jev (questions v2)" for a lookout asked version 2
+      label: isText(lookout.label) ? lookout.label : typeof lookout.name === "string" ? lookout.name : "",
       modelId: typeof lookout.modelId === "string" ? lookout.modelId : null,
       badge: fixture ? FIXTURE_BADGE : isText(lookout.badge) ? lookout.badge : "recorded, date unknown",
       fixture,
@@ -354,7 +357,7 @@ function scoreRow(row, selected) {
     `${attr("data-lamp", lampOf(row))}${attr("data-out", out ? "1" : null)}${attr("data-selected", selected ? "1" : null)}>` +
     `<th scope="row" class="sb-lookout">` +
     `<span class="sb-lamp"${attr("data-lamp", lampOf(row))} role="img"${attr("aria-label", LAMPS.get(lampOf(row)))}></span>` +
-    `${span("sb-name", row.name)} ` +
+    `${span("sb-name", row.label ?? row.name)} ` +
     `${row.modelId === null || row.modelId === undefined ? "" : `${span("sb-model", row.modelId)} `}` +
     `<span class="sb-badge"${attr("data-fixture", row.fixture !== false ? "true" : "false")}>${escapeHtml(row.badge)}</span>` +
     `${out ? ` ${fellLine(row.fell)}` : ""}` +
@@ -417,7 +420,7 @@ export function renderNameplate(row) {
   return (
     `<div class="np"${attr("data-lookout", row.name)}${attr("data-fixture", row.fixture !== false ? "true" : "false")}` +
     `${attr("data-lamp", lampOf(row))}${attr("data-out", out ? "1" : null)}${attr("data-broke", broke ? "1" : null)}>` +
-    `<div class="np-who">${span("np-name", row.name)} ` +
+    `<div class="np-who">${span("np-name", row.label ?? row.name)} ` +
     `<span class="np-badge"${attr("data-fixture", row.fixture !== false ? "true" : "false")}>${escapeHtml(row.badge)}</span>` +
     `${out ? ` ${span("np-out", OUT_REASON)}` : ""}</div>` +
     `<div class="np-meters">` +
