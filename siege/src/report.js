@@ -955,7 +955,7 @@ function renderCodeFacts(model) {
   const facts = model.codeFacts;
   return el(
     "section",
-    { class: "report-code-facts", "data-section": "code-facts" },
+    { class: "report-code-facts", "data-section": "code" },
     el("h4", { class: "section-title" }, "What code counted"),
     el("p", { class: "hint" }, "The counts, as code worded them for Jev:"),
     rowsBlock("v2-counts", list(facts.counts)),

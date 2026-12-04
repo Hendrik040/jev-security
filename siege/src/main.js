@@ -28,6 +28,7 @@
 //   click=visitor:<i> | defender:<i>   click the middle of the frontmost visitor
 //                     (or defender, scout) drawn in territory i (0..3)
 //   tab=<lookout>     with click: then pick that castle's tab
+//   jump=<section>    with click: then scroll the report to that step (seen cards code table happened)
 //   bench=1           frames per second over 5 s of play at 1x, at 4x, and at
 //                     1x with the dial at 4x slower, from t=30 (at=<seconds>);
 //                     written into #bench and body[data-bench]
@@ -352,6 +353,8 @@ if (askedClick) {
     canvas.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: rect.left + (sx + 0.5) * scale, clientY: rect.top + (sy + 0.5) * scale, detail: 1 }));
     const tab = query.get("tab");
     if (tab && picked) [...drawerBox.querySelectorAll(".drawer-tab")].find((b) => b.dataset.lookout === tab || b.textContent === tab)?.click();
+    const jump = query.get("jump");
+    if (jump && picked) [...drawerBox.querySelectorAll(".drawer-jump")].find((b) => b.dataset.jump === jump)?.click();
     render();
   }
 }

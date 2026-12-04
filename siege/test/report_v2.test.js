@@ -64,7 +64,8 @@ test("a jev-v2 report shows the code facts the questions were asked over", () =>
   );
   assert.ok(report.codeFacts.numbers.some((row) => row.label === "requests_from_source_10s"));
   const html = renderReport(report);
-  assert.match(html, /data-section="code-facts"/);
+  // step 3 of the drawer ("code") jumps to it: it is what code did for this lookout
+  assert.match(html, /class="report-code-facts" data-section="code"/);
   assert.doesNotMatch(html, /forcedPick/);
 });
 
