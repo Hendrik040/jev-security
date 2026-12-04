@@ -34,6 +34,10 @@
 //                     card or report (a click does nothing), the stage fitted
 //                     under the bar (talk.js talkFit), and the end card over
 //                     the stage when the clock reaches the end (t=end: at once)
+//   view=ops          the talk view with the board at the left edge and, in the
+//                     black space right of it, a column (ops.js): what is
+//                     attacking now, the requests as they come in, and what
+//                     every lookout is doing about them
 //   bench=1           frames per second over 5 s of play at 1x, at 4x, and at
 //                     1x with the dial at 4x slower, from t=30 (at=<seconds>);
 //                     written into #bench and body[data-bench]
@@ -45,6 +49,7 @@ import { warmFigures } from "./figures.js";
 import { renderClosing, reportFor } from "./report.js";
 import { renderEndCard, talkFit, viewOf } from "./talk.js";
 import { attackNow, nowWords, paint } from "./now.js";
+import { GAP, isOps, logAt, lookoutAt, lookoutFeed, opsFit, renderLog, renderLookouts } from "./ops.js";
 import { PAPER } from "./paper.js";
 import { mountDrawer, mountScoreboard, renderNameplate, scoreModel } from "./panel.js";
 import { pickAt, nearest, toStage, NEAR } from "./pick.js";
@@ -60,9 +65,11 @@ addEventListener("unhandledrejection", (e) => complain(String((e.reason && e.rea
 const query = new URLSearchParams(location.search);
 const ROUND = query.get("round") || "fixture";
 const BENCH = query.get("bench") === "1";
-const VIEW = viewOf(query);
+const OPS = isOps(query);
+const VIEW = OPS ? "talk" : viewOf(query); // the ops view is the talk view with a column
 const TALK = VIEW === "talk";
 document.body.dataset.view = VIEW;
+if (OPS) document.body.dataset.ops = "1";
 
 // The noul bar's two marks, in percent, from the thresholds the rules use.
 const percent = (x) => String(Math.round(x * 1e6) / 1e4);
@@ -86,6 +93,7 @@ let dial = 1;
 let { round, show, summary } = reresolve(loaded, dial, CONFIG);
 const configNow = () => ({ ...CONFIG, latencyScale: dial });
 let times = attackTimes(show, loaded.events);
+let feed = OPS ? lookoutFeed(round, loaded.answersByModel, dial) : null;
 
 $("round").textContent = roundCaption(loaded.meta);
 const notes = [];
@@ -127,20 +135,41 @@ if (nowCard) {
   nowCtx = nowCard.querySelector("canvas").getContext("2d");
 }
 
+// The ops view: a column right of the board with the card above, the request log and the lookouts.
+let opsBox = null, opsLog = null, opsLooks = null, opsLogShown = null, opsLooksShown = null;
+if (OPS) {
+  opsBox = document.createElement("aside");
+  opsBox.className = "ops";
+  opsBox.innerHTML = '<div class="ops-now"></div>'
+    + '<section class="ops-panel ops-log"><p class="ops-k">traffic.log<span>requests as they come in</span></p><div class="ops-lines"></div></section>'
+    + '<section class="ops-panel ops-looks"><p class="ops-k">lookouts<span>recorded answers</span></p><div class="ops-rows"></div></section>';
+  document.body.append(opsBox);
+  opsBox.querySelector(".ops-now").append(nowCard);
+  nowCard.hidden = false;
+  opsLog = opsBox.querySelector(".ops-lines");
+  opsLooks = opsBox.querySelector(".ops-rows");
+}
+
 let scale = 1;
 function layout() {
   const topH = Math.ceil(top.getBoundingClientRect().height);
   document.body.style.setProperty("--top-h", `${topH}px`);
   // The talk view fits the stage under the bar; the page lets the bar lie over its top edge.
   const roomH = TALK ? Math.max(1, innerHeight - topH) : innerHeight;
-  scale = TALK ? talkFit(innerWidth, roomH, W, H) : fitScale(innerWidth, innerHeight, W, H);
+  const ops = OPS ? opsFit(innerWidth, roomH, W, H) : null;
+  scale = ops ? ops.scale : TALK ? talkFit(innerWidth, roomH, W, H) : fitScale(innerWidth, innerHeight, W, H);
   stage.resize(scale);
   if (TALK) Object.assign(canvas.style, { width: `${W * scale}px`, height: `${H * scale}px` });
-  const left = Math.floor((innerWidth - W * scale) / 2);
+  // the ops view: board and column together in the middle, the board on the left
+  const left = ops && ops.column > 0 ? Math.max(GAP, Math.floor((innerWidth - W * scale - GAP - ops.column) / 2))
+    : Math.floor((innerWidth - W * scale) / 2);
   const topAt = (TALK ? topH : 0) + Math.max(0, Math.floor((roomH - H * scale) / 2));
   Object.assign(box.style, { left: `${left}px`, top: `${topAt}px`, width: `${W * scale}px`, height: `${H * scale}px` });
   box.style.setProperty("--k", String(scale));
-  if (nowCard) {
+  if (opsBox) {
+    opsBox.style.display = ops.column > 0 ? "" : "none";
+    Object.assign(opsBox.style, { left: `${left + W * scale + GAP}px`, width: `${ops.column}px`, top: `${topAt}px`, height: `${H * scale}px` });
+  } else if (nowCard) {
     // centred in the black space left of the board; hidden when that space is too narrow
     const room = left;
     nowCard.style.display = room >= 200 ? "" : "none";
@@ -209,6 +238,7 @@ function turnDial(step) {
   ({ round, show, summary } = next);
   clock = forShow(clock, show);
   times = attackTimes(show, loaded.events);
+  if (OPS) feed = lookoutFeed(round, loaded.answersByModel, dial);
   stage.setShow(show);
   dirty = true;
   const words = dialCaption(step);
@@ -349,7 +379,8 @@ function render() {
   bar.update(clock, frame);
   if (nowCard) {
     const now = attackNow(show.events, clock.t);
-    nowCard.hidden = !now;
+    if (OPS) nowCard.classList.toggle("empty", !now);
+    else nowCard.hidden = !now;
     if (now) {
       if (now.event !== nowShown) {
         nowShown = now.event;
@@ -362,6 +393,20 @@ function render() {
       nowCard.querySelector(".now-k").textContent = now.fresh ? "attacking now" : "last attacker";
       paint(nowCtx, now.event, clock.t);
     }
+  }
+  if (opsBox) {
+    const log = renderLog(logAt(loaded.events, clock.t, 14));
+    if (log !== opsLogShown) opsLog.innerHTML = opsLogShown = log;
+    const rows = renderLookouts(stage.names.map((name) => {
+      const looks = feed[name] ?? [];
+      const end = looks.length > 0 ? looks[looks.length - 1].t : 0;
+      return {
+        label: loaded.lookouts.find((lookout) => lookout.name === name)?.label ?? name,
+        fallen: round.castles[name]?.alive === false && clock.t > end,
+        at: lookoutAt(looks, clock.t),
+      };
+    }));
+    if (rows !== opsLooksShown) opsLooks.innerHTML = opsLooksShown = rows;
   }
   if (!clock.paused) started = true;
   if (hint.hidden !== started) hint.hidden = started;
