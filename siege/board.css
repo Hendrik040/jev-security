@@ -1174,3 +1174,16 @@ canvas.stage {
 .card-answer[data-pct="92"] { --pct: 92; } .card-answer[data-pct="93"] { --pct: 93; } .card-answer[data-pct="94"] { --pct: 94; } .card-answer[data-pct="95"] { --pct: 95; }
 .card-answer[data-pct="96"] { --pct: 96; } .card-answer[data-pct="97"] { --pct: 97; } .card-answer[data-pct="98"] { --pct: 98; } .card-answer[data-pct="99"] { --pct: 99; }
 .card-answer[data-pct="100"] { --pct: 100; }
+
+/* The talk view: what is attacking right now, in the black space left of the board (now.js). */
+.now-card { position: fixed; transform: translateY(-50%); z-index: 5; color: var(--paper); font-family: var(--font-mono);
+  border: 1px solid var(--paper); padding: 14px 16px 16px; background: var(--ink); transition: opacity 300ms; }
+.now-card[hidden] { display: none !important; }
+.now-card.stale { opacity: 0.45; }
+.now-card p { margin: 0; }
+.now-k { font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--mute); }
+.now-sprite { display: block; width: 192px; height: 132px; image-rendering: pixelated; margin: 10px 0 8px; }
+.now-name { font-family: var(--font-head); font-size: 26px; line-height: 1.1; }
+.now-real { font-size: 16px; line-height: 1.3; margin-top: 6px !important; }
+.now-family { font-size: 13px; color: var(--mute); margin-top: 8px !important; text-transform: uppercase; letter-spacing: 0.06em; }
+@media (prefers-reduced-motion: reduce) { .now-card { transition: none; } }

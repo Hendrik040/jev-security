@@ -44,6 +44,7 @@ import { territoryAt } from "./board.js";
 import { warmFigures } from "./figures.js";
 import { renderClosing, reportFor } from "./report.js";
 import { renderEndCard, talkFit, viewOf } from "./talk.js";
+import { attackNow, nowWords, paint } from "./now.js";
 import { PAPER } from "./paper.js";
 import { mountDrawer, mountScoreboard, renderNameplate, scoreModel } from "./panel.js";
 import { pickAt, nearest, toStage, NEAR } from "./pick.js";
@@ -114,6 +115,18 @@ const plates = stage.board.territories.map((tr, i) => {
   return { el, tr, name: () => stage.names[i], shown: null };
 });
 
+// The talk view: what is attacking right now, in the black space left of the board.
+const nowCard = TALK ? document.createElement("aside") : null;
+let nowCtx = null, nowShown = null;
+if (nowCard) {
+  nowCard.className = "now-card";
+  nowCard.innerHTML = '<p class="now-k">attacking now</p><canvas class="now-sprite" width="64" height="44"></canvas>'
+    + '<p class="now-name"></p><p class="now-real"></p><p class="now-family"></p>';
+  nowCard.hidden = true;
+  document.body.append(nowCard);
+  nowCtx = nowCard.querySelector("canvas").getContext("2d");
+}
+
 let scale = 1;
 function layout() {
   const topH = Math.ceil(top.getBoundingClientRect().height);
@@ -127,6 +140,14 @@ function layout() {
   const topAt = (TALK ? topH : 0) + Math.max(0, Math.floor((roomH - H * scale) / 2));
   Object.assign(box.style, { left: `${left}px`, top: `${topAt}px`, width: `${W * scale}px`, height: `${H * scale}px` });
   box.style.setProperty("--k", String(scale));
+  if (nowCard) {
+    // centred in the black space left of the board; hidden when that space is too narrow
+    const room = left;
+    nowCard.style.display = room >= 200 ? "" : "none";
+    const width = Math.min(300, room - 32);
+    Object.assign(nowCard.style, { left: `${Math.max(16, Math.floor((room - width) / 2))}px`, width: `${width}px`,
+      top: `${topAt + Math.floor(H * scale / 2)}px` });
+  }
   platesBox.style.transform = `scale(${scale / 2})`;
   // what lies over the stage's top edge, in pixels of the doubled stage
   const cover = Math.max(0, topH - topAt) * (2 / scale);
@@ -326,6 +347,22 @@ function render() {
     updatePanels();
   }
   bar.update(clock, frame);
+  if (nowCard) {
+    const now = attackNow(show.events, clock.t);
+    nowCard.hidden = !now;
+    if (now) {
+      if (now.event !== nowShown) {
+        nowShown = now.event;
+        const w = nowWords(now.event);
+        nowCard.querySelector(".now-name").textContent = w.name;
+        nowCard.querySelector(".now-real").textContent = w.real;
+        nowCard.querySelector(".now-family").textContent = w.wave ? `wave ${w.wave} · ${w.family}` : w.family;
+      }
+      nowCard.classList.toggle("stale", !now.fresh);
+      nowCard.querySelector(".now-k").textContent = now.fresh ? "attacking now" : "last attacker";
+      paint(nowCtx, now.event, clock.t);
+    }
+  }
   if (!clock.paused) started = true;
   if (hint.hidden !== started) hint.hidden = started;
 }
