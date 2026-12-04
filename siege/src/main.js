@@ -29,6 +29,11 @@
 //                     (or defender, scout) drawn in territory i (0..3)
 //   tab=<lookout>     with click: then pick that castle's tab
 //   jump=<section>    with click: then scroll the report to that step (seen cards code table happened)
+//   view=talk         the talk view (talk.js): play and the speeds only, the
+//                     round on one small line, no dial, scoreboard, closing
+//                     card or report (a click does nothing), the stage fitted
+//                     under the bar (talk.js talkFit), and the end card over
+//                     the stage when the clock reaches the end (t=end: at once)
 //   bench=1           frames per second over 5 s of play at 1x, at 4x, and at
 //                     1x with the dial at 4x slower, from t=30 (at=<seconds>);
 //                     written into #bench and body[data-bench]
@@ -38,6 +43,7 @@ import { loadRound } from "./load.js";
 import { territoryAt } from "./board.js";
 import { warmFigures } from "./figures.js";
 import { renderClosing, reportFor } from "./report.js";
+import { renderEndCard, talkFit, viewOf } from "./talk.js";
 import { PAPER } from "./paper.js";
 import { mountDrawer, mountScoreboard, renderNameplate, scoreModel } from "./panel.js";
 import { pickAt, nearest, toStage, NEAR } from "./pick.js";
@@ -53,6 +59,9 @@ addEventListener("unhandledrejection", (e) => complain(String((e.reason && e.rea
 const query = new URLSearchParams(location.search);
 const ROUND = query.get("round") || "fixture";
 const BENCH = query.get("bench") === "1";
+const VIEW = viewOf(query);
+const TALK = VIEW === "talk";
+document.body.dataset.view = VIEW;
 
 // The noul bar's two marks, in percent, from the thresholds the rules use.
 const percent = (x) => String(Math.round(x * 1e6) / 1e4);
@@ -107,14 +116,18 @@ const plates = stage.board.territories.map((tr, i) => {
 
 let scale = 1;
 function layout() {
-  scale = fitScale(innerWidth, innerHeight, W, H);
+  const topH = Math.ceil(top.getBoundingClientRect().height);
+  document.body.style.setProperty("--top-h", `${topH}px`);
+  // The talk view fits the stage under the bar; the page lets the bar lie over its top edge.
+  const roomH = TALK ? Math.max(1, innerHeight - topH) : innerHeight;
+  scale = TALK ? talkFit(innerWidth, roomH, W, H) : fitScale(innerWidth, innerHeight, W, H);
   stage.resize(scale);
-  const left = Math.floor((innerWidth - W * scale) / 2), topAt = Math.max(0, Math.floor((innerHeight - H * scale) / 2));
+  if (TALK) Object.assign(canvas.style, { width: `${W * scale}px`, height: `${H * scale}px` });
+  const left = Math.floor((innerWidth - W * scale) / 2);
+  const topAt = (TALK ? topH : 0) + Math.max(0, Math.floor((roomH - H * scale) / 2));
   Object.assign(box.style, { left: `${left}px`, top: `${topAt}px`, width: `${W * scale}px`, height: `${H * scale}px` });
   box.style.setProperty("--k", String(scale));
   platesBox.style.transform = `scale(${scale / 2})`;
-  const topH = Math.ceil(top.getBoundingClientRect().height);
-  document.body.style.setProperty("--top-h", `${topH}px`);
   // what lies over the stage's top edge, in pixels of the doubled stage
   const cover = Math.max(0, topH - topAt) * (2 / scale);
   for (const p of plates) {
@@ -136,6 +149,7 @@ const bar = mountControls($("bar"), {
   getShow: () => show,
   onAction: (action) => { clock = apply(clock, action, times); },
   onLatency: (step) => turnDial(step),
+  view: VIEW,
 });
 
 // Two more buttons on the bar: the scoreboard and the closing card.
@@ -156,8 +170,17 @@ const panelButton = (label, hint, onPress) => {
 };
 const scoreButton = panelButton("scoreboard", "key: S", () => toggleScore());
 const closingButton = panelButton("closing card", "key: C", () => toggleClosing());
-ctlBar.append(panelGroup);
-$("caption").append(ctlBar.querySelector(".ctl-readout"));
+if (TALK) {
+  // The talk view: the round on one small line at the end of the bar, and nothing else.
+  const line = document.createElement("span");
+  line.className = "talk-round";
+  line.textContent = roundCaption(loaded.meta);
+  ctlBar.append(line);
+  $("caption").style.display = "none";
+} else {
+  ctlBar.append(panelGroup);
+  $("caption").append(ctlBar.querySelector(".ctl-readout"));
+}
 
 function turnDial(step) {
   const next = reresolve(loaded, step, CONFIG); // throws: the dial stays where it was
@@ -197,10 +220,18 @@ function toggleClosing(open = closingBox.hidden) {
 }
 $("closing-close").addEventListener("click", () => toggleClosing(false));
 
+// The talk view's end card, over the stage.
+const endBox = $("endcard");
+function toggleEnd(open) {
+  if (open) endBox.innerHTML = renderEndCard({ summary });
+  endBox.hidden = !open;
+}
+
 // Escape closes the one on top: the closing card, then the report (panel.js
 // closes the drawer itself), then the scoreboard. This listener comes before
 // the drawer's, so it can keep a press for itself.
 document.addEventListener("keydown", (event) => {
+  if (TALK) return;
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
   const tag = event.target?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
@@ -264,7 +295,7 @@ function showReport(eventId, castle, side = true) {
   dirty = true;
 }
 
-canvas.addEventListener("click", (event) => {
+if (!TALK) canvas.addEventListener("click", (event) => {
   const at = toStage(canvas.getBoundingClientRect(), event.clientX, event.clientY, W, H);
   if (!at) return;
   if (!clock.paused) clock = apply(clock, { type: "toggle" }, times);
@@ -306,9 +337,13 @@ function loop(now) {
   last = now;
   // played again (a key or the bar may have started the clock since the last frame): the card goes
   if (!closingBox.hidden && wasPaused && !clock.paused) toggleClosing(false);
+  if (!endBox.hidden && wasPaused && !clock.paused) toggleEnd(false);
   wasPaused = clock.paused;
   render();
-  if (!BENCH && reachedEnd(before, clock)) toggleClosing(true);
+  if (!BENCH && reachedEnd(before, clock)) {
+    if (TALK) toggleEnd(true);
+    else toggleClosing(true);
+  }
   requestAnimationFrame(loop);
 }
 
@@ -330,11 +365,12 @@ const askedDial = Number(query.get("dial"));
 if (query.has("dial") && LATENCY_STEPS.includes(askedDial) && askedDial !== 1) { turnDial(askedDial); bar.setLatency(askedDial); }
 if (query.get("play") === "1") clock = apply(clock, { type: "toggle" });
 render();
-if (query.get("score") === "1") toggleScore(true);
-if (query.get("closing") === "1") toggleClosing(true);
+if (!TALK && query.get("score") === "1") toggleScore(true);
+if (!TALK && query.get("closing") === "1") toggleClosing(true);
+if (TALK && clock.t >= clock.duration) toggleEnd(true);
 render();
 
-const askedClick = query.get("click");
+const askedClick = TALK ? null : query.get("click");
 if (askedClick) {
   let sx = NaN, sy = NaN;
   const who = /^(visitor|defender):([0-3])$/.exec(askedClick);

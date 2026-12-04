@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Siege sprites</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; background: #000; color: #fefefe; font: 12px/1.45 ui-monospace, Menlo, monospace; }
+  main { display: flex; flex-wrap: wrap; gap: 24px; padding: 16px; align-items: flex-end; }
+  figure { margin: 0; }
+  figure img { display: block; image-rendering: pixelated; background: #000; }
+  figcaption { color: #9a9a9a; margin-top: 4px; }
+</style>
+</head>
+<body>
+<!--
+  Figure sprites for slides: each figure drawn once by drawFigure() on a
+  transparent canvas, cut to what it covers, scaled up by a whole multiple
+  with no smoothing, and written into the page as a PNG data URL
+  (img[data-id] src, and the same in data-png), so a headless browser's
+  --dump-dom can carry the pictures out.
+
+    /siege/lab/sprites.html                        the slide set (see SET below)
+    /siege/lab/sprites.html?ids=ram:walk,mason:act one figure per entry, id:pose[:dir]
+    /siege/lab/sprites.html?z=4                    screen pixels per stage pixel (default 4)
+
+  The sprites hold palette colours only (figures.js), so present()'s dither is
+  not needed and is not run: it would treat the transparent ground as colour.
+-->
+<main id="main"></main>
+<script type="module">
+import { drawFigure } from "../src/figures.js";
+
+const query = new URLSearchParams(location.search);
+const Z = Math.max(1, Math.min(8, Number(query.get("z")) || 4));
+// Attackers walk right, toward their remedy; the remedies face left, toward them.
+const SET = [
+  "ladder_crew:walk:1", "def_archers:act:-1", "swarm:walk:1", "barricade:stand:-1",
+  "impostor:walk:1", "gatekeeper:act:-1", "catapult:walk:1", "sortie:act:-1", "villager:walk:1",
+];
+const entries = (query.get("ids") ? query.get("ids").split(",") : SET).map((entry) => {
+  const [id, pose = "walk", dir = "1"] = entry.split(":");
+  return { id, pose, dir: Number(dir) < 0 ? -1 : 1 };
+});
+
+const main = document.getElementById("main");
+for (const { id, pose, dir } of entries) {
+  // draw in the middle of a roomy canvas, then cut to the pixels it covers
+  const room = document.createElement("canvas");
+  room.width = 200; room.height = 200;
+  const ctx = room.getContext("2d", { willReadFrequently: true });
+  drawFigure(ctx, 100, 150, id, { pose, dir, t: 0, walkT: 0 });
+  const { data } = ctx.getImageData(0, 0, room.width, room.height);
+  let x0 = room.width, y0 = room.height, x1 = -1, y1 = -1;
+  for (let y = 0; y < room.height; y++) for (let x = 0; x < room.width; x++) {
+    if (data[(y * room.width + x) * 4 + 3] === 0) continue;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  const w = x1 - x0 + 1, h = y1 - y0 + 1;
+  const out = document.createElement("canvas");
+  out.width = w * Z; out.height = h * Z;
+  const o = out.getContext("2d");
+  o.imageSmoothingEnabled = false;
+  o.drawImage(room, x0, y0, w, h, 0, 0, w * Z, h * Z);
+  const png = out.toDataURL("image/png");
+  const fig = document.createElement("figure");
+  const img = document.createElement("img");
+  img.src = png;
+  img.dataset.id = id;
+  img.dataset.pose = pose;
+  img.dataset.png = png;
+  const cap = document.createElement("figcaption");
+  cap.textContent = `${id} ${pose} ${dir < 0 ? "facing left" : "facing right"}, ${w} x ${h} at ${Z}x`;
+  fig.append(img, cap);
+  main.append(fig);
+}
+document.body.dataset.ready = "1";
+</script>
+</body>
+</html>

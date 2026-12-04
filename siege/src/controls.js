@@ -27,9 +27,14 @@
 //   nextAttack(clock, times)     -> clock LEAD_S before the next attack
 //   prevAttack(clock, times)     -> clock LEAD_S before this attack or one before it
 //   keyAction(key)               -> action or null
-//   eventAction(keydownEvent)    -> action or null: keyAction, minus the key
+//   eventAction(keydownEvent, view) -> action or null: keyAction, minus the key
 //                                   presses that belong to a field, a focused
-//                                   button or the browser
+//                                   button or the browser, and minus the
+//                                   actions the view has no key for
+//   controlSet(view)             -> what the bar of a view is made of and which
+//                                   actions its keys may ask for. VIEWS: "full"
+//                                   (the page), "talk" (index.html?view=talk:
+//                                   play and the speeds, nothing else)
 //   apply(clock, action, times)  -> clock
 //
 //   action = {type: "toggle"} | {type: "next"} | {type: "prev"} | {type: "restart"}
@@ -50,7 +55,7 @@
 //                                   step for a button under the caption
 //                                   "lookouts answer"
 //
-//   mountControls(element, {getClock, onAction, onLatency, getShow, latencyScale})
+//   mountControls(element, {getClock, onAction, onLatency, getShow, latencyScale, view})
 //       -> {update(clock, frame), setLatency(step), destroy()}
 //       the bar, as real buttons, and the keyboard. The only function here
 //       that touches a DOM, and it gets the element it works in.
@@ -212,6 +217,20 @@ const KEYS = new Map([
   ...SPEEDS.map((speed, index) => [String(index + 1), { type: "speed", speed }]),
 ]);
 
+// The views of the page and what each one's bar and keys have.
+export const VIEWS = Object.freeze(["full", "talk"]);
+const CONTROL_SETS = {
+  full: { moves: ["prev", "play", "next", "restart"], speeds: true, dial: true, readout: true, keys: ["toggle", "next", "prev", "restart", "speed"] },
+  // In a talk, embedded in a slide: play and pause, and the speeds.
+  talk: { moves: ["play"], speeds: true, dial: false, readout: false, keys: ["toggle", "speed"] },
+};
+
+export function controlSet(view = "full") {
+  if (!VIEWS.includes(view)) throw new RangeError(`controls.js: ${String(view)} is not a view of the page (${VIEWS.join(", ")})`);
+  const set = CONTROL_SETS[view];
+  return { ...set, moves: [...set.moves], keys: [...set.keys] };
+}
+
 export function keyAction(key) {
   const action = typeof key === "string" ? KEYS.get(key) : undefined;
   return action ? { ...action } : null;
@@ -228,13 +247,14 @@ const pressedBySpace = (target) => ["BUTTON", "A", "SUMMARY"].includes(tagOf(tar
 // is not ours: typed into a field, held with ctrl, cmd or alt (cmd+R reloads
 // the page), already handled by something else, or space on a focused button,
 // which presses that button.
-export function eventAction(event) {
+export function eventAction(event, view = "full") {
   if (!event || event.defaultPrevented || event.isComposing) return null;
   if (event.ctrlKey || event.metaKey || event.altKey) return null;
   if (typesInto(event.target)) return null;
   const action = keyAction(event.key);
   if (action === null) return null;
   if (action.type === "toggle" && pressedBySpace(event.target)) return null;
+  if (!controlSet(view).keys.includes(action.type)) return null;
   return action;
 }
 
@@ -365,7 +385,8 @@ const repeats = (action) => action.type === "next" || action.type === "prev";
 //                          frame left out keeps the wave of the last one.
 //   setLatency(step)       show the dial at this step without calling onLatency
 //   destroy()              take the bar and the key listener away
-export function mountControls(element, { getClock, onAction, onLatency, getShow, latencyScale = 1 } = {}) {
+export function mountControls(element, { getClock, onAction, onLatency, getShow, latencyScale = 1, view = "full" } = {}) {
+  const parts = controlSet(view);
   const doc = element.ownerDocument;
   const make = (tag, className, text) => {
     const node = doc.createElement(tag);
@@ -412,7 +433,7 @@ export function mountControls(element, { getClock, onAction, onLatency, getShow,
     if (!clock) return;
     write(play, playLabel(clock));
     for (const [speed, node] of speedButtons) press(node, clock.speed === speed);
-    write(time, readout(clock, lastFrame, getShow?.()));
+    if (parts.readout) write(time, readout(clock, lastFrame, getShow?.()));
   }
   const refresh = () => update(getClock?.());
   const act = (action) => {
@@ -436,12 +457,13 @@ export function mountControls(element, { getClock, onAction, onLatency, getShow,
 
   const moves = group("ctl-moves", "play and jump");
   const play = button("ctl-play", "play", KEY_HINTS.toggle, () => act({ type: "toggle" }));
-  moves.append(
-    button("ctl-prev", "previous attack", KEY_HINTS.prev, () => act({ type: "prev" })),
-    play,
-    button("ctl-next", "next attack", KEY_HINTS.next, () => act({ type: "next" })),
-    button("ctl-restart", "start again", KEY_HINTS.restart, () => act({ type: "restart" })),
-  );
+  const moveButtons = {
+    prev: () => button("ctl-prev", "previous attack", KEY_HINTS.prev, () => act({ type: "prev" })),
+    play: () => play,
+    next: () => button("ctl-next", "next attack", KEY_HINTS.next, () => act({ type: "next" })),
+    restart: () => button("ctl-restart", "start again", KEY_HINTS.restart, () => act({ type: "restart" })),
+  };
+  moves.append(...parts.moves.map((name) => moveButtons[name]()));
 
   const speeds = group("ctl-speeds", "show speed");
   speeds.append(make("span", "ctl-caption", "show speed"));
@@ -456,7 +478,7 @@ export function mountControls(element, { getClock, onAction, onLatency, getShow,
   // name ("lookouts 4x slower") is kept for whoever cannot see the caption.
   const dials = group("ctl-dial", "how fast the lookouts answer");
   dials.append(make("span", "ctl-caption", DIAL_CAPTION));
-  const dialButtons = LATENCY_STEPS.map((step) => {
+  const dialButtons = (parts.dial ? LATENCY_STEPS : []).map((step) => {
     const node = button("ctl-latency", dialLabel(step), "", () => turn(step));
     node.setAttribute("aria-label", latencyLabel(step));
     node.dataset.step = String(step);
@@ -466,13 +488,13 @@ export function mountControls(element, { getClock, onAction, onLatency, getShow,
 
   const time = make("span", "ctl-readout");
 
-  bar.append(moves, speeds, dials, time);
+  bar.append(moves, ...(parts.speeds ? [speeds] : []), ...(parts.dial ? [dials] : []), ...(parts.readout ? [time] : []));
   element.append(bar);
   paintDial();
   refresh();
 
   const onKey = (event) => {
-    const action = eventAction(event);
+    const action = eventAction(event, view);
     if (action === null) return;
     // Ours: space must not scroll the page, an arrow must not move it.
     event.preventDefault();
